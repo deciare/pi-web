@@ -16,6 +16,7 @@ import { PI_WEB_PLUGIN_RECOVERY_COMMANDS, pluginDisableRecoveryCommand } from ".
 import { parseServerNoticeScope } from "../../../shared/serverNoticeContract";
 import { requireDefaultThemePreference } from "../../../shared/themePreference";
 import { requireDefaultLocalization } from "../../../shared/defaultLocalization";
+import { requireChatDisplayConfig } from "../../../shared/chatDisplay";
 import { requireLogLevel } from "../../../shared/logLevel";
 import { requireDefaultStreamingBehavior } from "../../../shared/streamingBehavior";
 import { requireInstallationName } from "../../../shared/installationName";
@@ -1587,6 +1588,7 @@ function parsePiWebConfigValues(value: unknown): PiWebConfigValues {
     ...optionalField("defaultStreamingBehavior", record["defaultStreamingBehavior"] === undefined ? undefined : requireDefaultStreamingBehavior(record["defaultStreamingBehavior"], "response")),
     ...optionalField("defaultLocalization", record["defaultLocalization"] === undefined ? undefined : requireDefaultLocalization(record["defaultLocalization"], "response")),
     ...optionalField("quietMode", optionalBoolean(record, "quietMode")),
+    ...optionalField("chatDisplay", record["chatDisplay"] === undefined ? undefined : requireChatDisplayConfig(record["chatDisplay"], "response")),
     ...optionalField("plugins", optionalPlugins(record["plugins"])),
     ...optionalField("basePaths", optionalStringArray(record["basePaths"], "basePaths")),
     ...optionalField("pathAccess", optionalPathAccess(record["pathAccess"])),

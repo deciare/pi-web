@@ -255,6 +255,12 @@ describe("plugin-defined transcript message actions", () => {
     group.open = true;
     group.dispatchEvent(new Event("toggle"));
     await settle(view);
+    const reasoning = group.querySelector<HTMLDetailsElement>("details.thinking");
+    if (reasoning !== null) {
+      reasoning.open = true;
+      reasoning.dispatchEvent(new Event("toggle"));
+      await settle(view);
+    }
 
     const thinking = group.querySelector<HTMLElement>("section.group-msg.assistant");
     const reply = view.renderRoot.querySelector<HTMLElement>("article.msg.assistant");

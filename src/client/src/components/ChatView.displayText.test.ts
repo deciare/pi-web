@@ -48,6 +48,12 @@ it.each([false, true].flatMap((previews) => ["```text\ndisplayed\n```", "", unde
     group.dispatchEvent(new Event("toggle"));
     await view.updateComplete;
   }
+  const reasoning = view.renderRoot.querySelector<HTMLDetailsElement>("details.thinking");
+  if (reasoning !== null) {
+    reasoning.open = true;
+    reasoning.dispatchEvent(new Event("toggle"));
+    await view.updateComplete;
+  }
   const formatted = [...view.renderRoot.querySelectorAll<FormattedText>("formatted-text")];
   await settleDeferredContent(view);
   if (displayText === "") {

@@ -2,6 +2,7 @@
 import { afterEach, expect, it } from "vitest";
 import { ChatView } from "./ChatView";
 import type { ChatPart } from "../chatTypes";
+import { DEFAULT_CHAT_DISPLAY_CONFIG } from "../../../shared/chatDisplay";
 import type { FormattedText } from "./FormattedText";
 
 afterEach(() => {
@@ -23,6 +24,9 @@ it("preserves part order and disclosure state when interleaving activity and ord
     { type: "thinking", text: "Continue" },
   ];
   view.messages = [{ role: "tool", parts }];
+  // Reasoning is collapsed by default; ask for upstream's opened form so this test keeps
+  // asserting part order rather than which disclosures start closed.
+  view.chatDisplay = { ...DEFAULT_CHAT_DISPLAY_CONFIG, finishedThinking: "expanded", streamingThinking: "all" };
   view.isSendingPrompt = true;
   document.body.append(view);
   await view.updateComplete;

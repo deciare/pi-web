@@ -232,6 +232,48 @@ describe("config routes", () => {
     }
   });
 
+  it.each([
+    [{ finishedThinking: "expanded" }, { finishedThinking: "expanded" }],
+    [{ streamingThinking: "newest" }, { streamingThinking: "newest" }],
+    [{ finishedThinking: "collapsed", streamingThinking: "all" }, { finishedThinking: "collapsed", streamingThinking: "all" }],
+  ])("accepts chatDisplay %j through config routes and response parsing", async (chatDisplay, expected) => {
+    const response = await app.inject({ method: "PUT", url: "/api/config", payload: { config: { chatDisplay } } });
+    expect(response.statusCode).toBe(200);
+    expect(savedConfig).toEqual({ ...savedConfig, chatDisplay: expected });
+    expect(parsePiWebConfigResponseBody(response.json())).toMatchObject({ config: { chatDisplay: expected }, effectiveConfig: { chatDisplay: expected } });
+  });
+
+  it.each([
+    "collapsed",
+    { finishedThinking: "sometimes" },
+    { streamingThinking: true },
+    { finishedThinking: "collapsed", unknown: "collapsed" },
+  ])("rejects invalid chatDisplay %j before writing and in responses", async (chatDisplay) => {
+    const config = { chatDisplay };
+    const response = await app.inject({ method: "PUT", url: "/api/config", payload: { config } });
+    expect(response.statusCode).toBe(400);
+    expect(response.json<{ error: string }>().error).toContain("chatDisplay");
+    expect(service.write).not.toHaveBeenCalled();
+    const valid = responseFor({}, true);
+    for (const field of ["config", "effectiveConfig"]) {
+      expect(() => parsePiWebConfigResponseBody({ ...valid, [field]: config })).toThrow("chatDisplay");
+    }
+  });
+
+  it("keeps chatDisplay gateway-only and resets either field independently", async () => {
+    savedConfig.chatDisplay = { finishedThinking: "expanded", streamingThinking: "newest" };
+    const read = await app.inject({ method: "GET", url: "/api/machines/local/config" });
+    expect(read.json<PiWebConfigResponse>().config).not.toHaveProperty("chatDisplay");
+    expect(read.json<PiWebConfigResponse>().effectiveConfig).not.toHaveProperty("chatDisplay");
+    const write = await app.inject({ method: "PUT", url: "/api/machines/local/config", payload: { config: { chatDisplay: { streamingThinking: "all" } } } });
+    expect(write.statusCode).toBe(400);
+    expect(service.write).not.toHaveBeenCalled();
+    expect(savedConfig.chatDisplay).toEqual({ finishedThinking: "expanded", streamingThinking: "newest" });
+    const reset = await app.inject({ method: "PATCH", url: "/api/config", payload: { unset: ["/chatDisplay/streamingThinking"] } });
+    expect(reset.statusCode).toBe(200);
+    expect(savedConfig.chatDisplay).toEqual({ finishedThinking: "expanded" });
+  });
+
   it("keeps quietMode gateway-only", async () => {
     savedConfig.quietMode = true;
     const read = await app.inject({ method: "GET", url: "/api/machines/local/config" });

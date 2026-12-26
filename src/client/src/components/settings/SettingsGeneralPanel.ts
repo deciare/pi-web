@@ -11,6 +11,8 @@ import { uiSettingsStyles } from "../ui/settingsStyles";
 import "./SettingsPanelFrame";
 import type { SettingsNotice } from "./SettingsPanelFrame";
 import { overlayPiWebConfig } from "../../../../shared/configResolution";
+import { resolveChatDisplayConfig } from "../../../../shared/chatDisplay";
+import type { PiWebChatDisplayConfig } from "../../../../shared/apiTypes";
 import { enforcedSetting, explicitConfigUpdate, resetConfigUpdate, settingControls, type ResetSettings } from "./settingsConfigUpdate";
 import { renderSettingsConfigFile, settingsConfigDetailsMessages } from "./settingsConfigDetails";
 import {
@@ -50,6 +52,7 @@ export class SettingsGeneralPanel extends LitElement {
   @property({ attribute: false }) onReloadMachine?: () => void | Promise<void>;
   @property({ attribute: false }) onSave?: (config: PiWebConfigValues, unset?: string[]) => void | Promise<void>;
   @property({ attribute: false }) onSetQuietMode?: (quietMode: boolean) => void | Promise<void>;
+  @property({ attribute: false }) onSetChatDisplay?: (chatDisplay: PiWebChatDisplayConfig) => void | Promise<void>;
   @property({ attribute: false }) onSaveMachineConfig?: (config: PiWebConfigValues, unset?: string[]) => void | Promise<void>;
   @property({ attribute: false }) onReset?: ResetSettings;
   @property({ attribute: false }) onResetMachine?: ResetSettings;
@@ -131,6 +134,7 @@ export class SettingsGeneralPanel extends LitElement {
   private renderChatDisplaySettings(): TemplateResult {
     const config = this.configResponse;
     const quietMode = config?.effectiveConfig.quietMode === true;
+    const chatDisplay = resolveChatDisplayConfig(config?.effectiveConfig.chatDisplay);
     return html`
       <section class="settings-card ui-settings-section" aria-label=${messages.t("chatAria")}>
         <div class="card-heading ui-settings-heading">
@@ -153,6 +157,30 @@ export class SettingsGeneralPanel extends LitElement {
             <small id="quiet-mode-help">${messages.t("quietHelp")}</small>
             ${settingControls(config, "/quietMode", this.loading || this.saving, this.onReset)}
           </div>
+          <div class="field ui-form-field">
+            <label class="field-heading" for="finished-thinking"><span>${messages.t("finishedThinking")}</span></label>
+            <select class="ui-input" id="finished-thinking" aria-describedby="chat-display-help"
+              .value=${live(chatDisplay.finishedThinking)}
+              ?disabled=${this.loading || this.saving || enforcedSetting(config, "/chatDisplay/finishedThinking") !== undefined}
+              @change=${(event: Event) => { this.setChatDisplay(event, "finishedThinking"); }}>
+              <option value="collapsed">${messages.t("thinkingCollapsed")}</option>
+              <option value="expanded">${messages.t("thinkingExpanded")}</option>
+            </select>
+            ${settingControls(config, "/chatDisplay/finishedThinking", this.loading || this.saving, this.onReset)}
+          </div>
+          <div class="field ui-form-field">
+            <label class="field-heading" for="streaming-thinking"><span>${messages.t("streamingThinking")}</span></label>
+            <select class="ui-input" id="streaming-thinking" aria-describedby="chat-display-help"
+              .value=${live(chatDisplay.streamingThinking)}
+              ?disabled=${this.loading || this.saving || enforcedSetting(config, "/chatDisplay/streamingThinking") !== undefined}
+              @change=${(event: Event) => { this.setChatDisplay(event, "streamingThinking"); }}>
+              <option value="collapsed">${messages.t("thinkingCollapsed")}</option>
+              <option value="newest">${messages.t("thinkingNewest")}</option>
+              <option value="all">${messages.t("thinkingAll")}</option>
+            </select>
+            ${settingControls(config, "/chatDisplay/streamingThinking", this.loading || this.saving, this.onReset)}
+          </div>
+          <small id="chat-display-help">${messages.t("chatDisplayHelp")}</small>
         `}
       </section>
     `;
@@ -351,6 +379,19 @@ export class SettingsGeneralPanel extends LitElement {
     if (this.configResponse === undefined || this.loading || this.saving || this.onSetQuietMode === undefined) return;
     this.gatewayLocalError = "";
     void this.onSetQuietMode(quietMode);
+  }
+
+  /** Send the whole namespace so a single save carries both fields. */
+  private setChatDisplay(event: Event, field: "finishedThinking" | "streamingThinking"): void {
+    if (!(event.target instanceof HTMLSelectElement)) return;
+    if (this.configResponse === undefined || this.loading || this.saving || this.onSetChatDisplay === undefined) return;
+    this.gatewayLocalError = "";
+    const current = resolveChatDisplayConfig(this.configResponse.effectiveConfig.chatDisplay);
+    const value = event.target.value;
+    const chatDisplay = field === "finishedThinking"
+      ? { ...current, finishedThinking: value === "expanded" ? "expanded" as const : "collapsed" as const }
+      : { ...current, streamingThinking: value === "all" ? "all" as const : value === "newest" ? "newest" as const : "collapsed" as const };
+    void this.onSetChatDisplay(chatDisplay);
   }
 
   private async saveGatewayConfig(event: Event): Promise<void> {

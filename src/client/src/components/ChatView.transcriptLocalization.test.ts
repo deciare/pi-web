@@ -60,6 +60,7 @@ it("updates metadata, role headings and part disclosures without replacing contr
   await view.updateComplete;
   const thinking = required(root.querySelector<HTMLDetailsElement>(".thinking"));
   const skill = required(root.querySelector<HTMLDetailsElement>(".skill-invocation"));
+  thinking.open = true; thinking.dispatchEvent(new Event("toggle")); await view.updateComplete;
   skill.open = true; skill.dispatchEvent(new Event("toggle")); await view.updateComplete;
   const menu = required(root.querySelector<MessageActionsMenu>("pi-message-actions-menu"));
   await menu.updateComplete;
