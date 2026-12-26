@@ -486,7 +486,7 @@ export class PromptEditor extends LitElement {
           markdown(),
           indentOnInput(),
           indentUnit.of("  "),
-          syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
+          //syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
           EditorView.lineWrapping,
           drawSelection(),
           EditorView.contentAttributes.of((view) => inputAssistanceContentAttributes(view.state.sliceDoc(0, view.state.selection.main.head))),
