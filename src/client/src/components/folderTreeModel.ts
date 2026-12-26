@@ -42,6 +42,8 @@ export interface SessionTreeInput {
   filter: "current" | "all";
   currentProjectId?: string | undefined;
   currentWorkspaceId?: string | undefined;
+  /** Case-insensitive name filter; matching ancestor folders keep their matched branches. */
+  query?: string | undefined;
 }
 
 export interface SessionTreeModel {
@@ -88,12 +90,82 @@ export function buildSessionTree(input: SessionTreeInput): SessionTreeModel {
     return { kind: "folder", folder, depth, children: [...childFolders, ...ownSessions], sessionCount };
   };
 
-  return {
+  const model: SessionTreeModel = {
     folders: childrenOf(null).map((folder) => folderNode(folder, 0)),
     ungrouped: sessionNodes(sessionsByFolder.get(null) ?? [], null, 1),
     archived: sessionNodes([...archived].sort(byModifiedDescending), null, 1),
     visibleSessionCount: active.length,
   };
+  const query = (input.query ?? "").trim().toLowerCase();
+  return query === "" ? model : filterTreeByQuery(model, query);
+}
+
+function sessionLabelText(session: Pick<NavigationTreeSession, "name" | "firstMessage" | "id">): string {
+  if (session.name !== undefined && session.name !== "") return session.name;
+  return session.firstMessage !== "" ? session.firstMessage : session.id;
+}
+
+/** Whether a session's visible label contains the filter text. An empty query matches everything. */
+export function sessionMatchesQuery(session: Pick<NavigationTreeSession, "name" | "firstMessage" | "id">, query: string): boolean {
+  const needle = query.trim().toLowerCase();
+  return needle === "" || sessionLabelText(session).toLowerCase().includes(needle);
+}
+
+function filterTreeByQuery(model: SessionTreeModel, query: string): SessionTreeModel {
+  const keepSessions = (nodes: SessionNode[], ancestorMatched: boolean): SessionNode[] => {
+    const kept: SessionNode[] = [];
+    for (const node of nodes) {
+      const matched = ancestorMatched || sessionMatchesQuery(node.session, query);
+      const children = keepSessions(node.children, ancestorMatched);
+      if (matched || children.length > 0) kept.push({ ...node, children });
+    }
+    return kept;
+  };
+  const filterFolder = (node: FolderNode, ancestorMatched: boolean): FolderNode | undefined => {
+    const matched = ancestorMatched || node.folder.name.toLowerCase().includes(query);
+    const children: TreeNode[] = [];
+    for (const child of node.children) {
+      if (child.kind === "folder") {
+        const kept = filterFolder(child, matched);
+        if (kept !== undefined) children.push(kept);
+      } else {
+        children.push(...keepSessions([child], matched));
+      }
+    }
+    if (!matched && children.length === 0) return undefined;
+    const sessionCount = children.reduce((total, child) => total + (child.kind === "folder" ? child.sessionCount : 1 + countNested(child.children)), 0);
+    return { ...node, children, sessionCount };
+  };
+  const folders: FolderNode[] = [];
+  for (const node of model.folders) {
+    const kept = filterFolder(node, false);
+    if (kept !== undefined) folders.push(kept);
+  }
+  const ungrouped = keepSessions(model.ungrouped, false);
+  const archived = keepSessions(model.archived, false);
+  const visibleSessionCount = folders.reduce((total, node) => total + node.sessionCount, 0) + countNested(ungrouped);
+  return { folders, ungrouped, archived, visibleSessionCount };
+}
+
+/**
+ * Compact last-active annotation: minutes, hours, days or weeks. Weeks are
+ * the coarsest unit on purpose — month and year rounding stops being useful
+ * for locating a session. Empty for under a minute so the caller can localize
+ * "now".
+ */
+export function shortSessionAge(modified: string, now = Date.now()): string {
+  const parsed = Date.parse(modified);
+  if (Number.isNaN(parsed)) return "";
+  const diff = Math.max(0, now - parsed);
+  const minute = 60_000;
+  const hour = 60 * minute;
+  const day = 24 * hour;
+  const week = 7 * day;
+  if (diff < minute) return "";
+  if (diff < hour) return `${Math.floor(diff / minute)}m`;
+  if (diff < day) return `${Math.floor(diff / hour)}h`;
+  if (diff < week) return `${Math.floor(diff / day)}d`;
+  return `${Math.floor(diff / week)}w`;
 }
 
 /**

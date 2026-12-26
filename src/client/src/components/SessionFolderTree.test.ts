@@ -226,11 +226,13 @@ describe("session folder tree", () => {
     expect(rows(element).map((row) => row.dataset["sessionId"])).toContain("old");
   });
 
-  it("opens session cleanup from the header", async () => {
+  it("opens session cleanup from the header's icon button", async () => {
     const onCleanup = vi.fn();
     const element = await mount({ onCleanup });
-    const button = [...element.renderRoot.querySelectorAll<HTMLButtonElement>("button")].find((candidate) => candidate.textContent.trim() === "Clean up");
-    if (button === undefined) throw new Error("Missing cleanup button");
+    const button = element.renderRoot.querySelector<HTMLButtonElement>(".cleanup-entry");
+    if (button === null) throw new Error("Missing cleanup button");
+    expect(button.getAttribute("aria-label")).toBe("Clean up");
+    expect(button.querySelector("svg")).not.toBeNull();
     button.click();
     expect(onCleanup).toHaveBeenCalledOnce();
   });
@@ -324,6 +326,175 @@ describe("session folder tree", () => {
     await element.updateComplete;
     await Promise.resolve();
     expect(scroll).not.toHaveBeenCalled();
+  });
+
+  it("uses the shared border-triangle disclosure and a two-row heading with a filter bar", async () => {
+    const element = await mount({ collapsible: true });
+    const toggle = element.renderRoot.querySelector<HTMLButtonElement>(".section-toggle");
+    const indicator = toggle?.querySelector<HTMLElement>(".section-heading .ui-disclosure-indicator");
+    expect(indicator?.getAttribute("aria-expanded")).toBe("true");
+    expect(toggle?.querySelector(".section-name")?.textContent).toBe("Sessions");
+    const heading = element.renderRoot.querySelector(".tree-heading .ui-toolbar-group");
+    expect(heading?.querySelector(".tree-filter input")).not.toBeNull();
+    expect(heading?.querySelector(".cleanup-entry")).not.toBeNull();
+    const searchRow = element.renderRoot.querySelector(".tree-search-row");
+    expect(searchRow?.querySelector(".tree-search-input")).not.toBeNull();
+    expect(searchRow?.querySelector(".tree-density-toggle")).not.toBeNull();
+    expect(searchRow?.querySelector(".tree-collapse-toggle")).not.toBeNull();
+  });
+
+  it("filters rows by name, auto-expands matches without losing the fold, and restores on clear", async () => {
+    const element = await mount();
+    folderRows(element).find((row) => row.dataset["folderId"] === "f1")?.click();
+    await element.updateComplete;
+    expect(rows(element).map((row) => row.dataset["sessionId"])).not.toContain("root");
+    const input = element.renderRoot.querySelector<HTMLInputElement>(".tree-search-input");
+    if (input === null) throw new Error("Missing search input");
+    input.value = "Child";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await element.updateComplete;
+    expect(rows(element).map((row) => row.dataset["sessionId"])).toEqual(["root", "child"]);
+    expect(folderRows(element).map((row) => row.dataset["folderId"])).toEqual(["f1", "ungrouped"]);
+    expect(folderRows(element).find((row) => row.dataset["folderId"] === "f1")?.dataset["expanded"]).toBe("true");
+
+    input.value = "";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await element.updateComplete;
+    expect(folderRows(element).find((row) => row.dataset["folderId"] === "f1")?.dataset["expanded"]).toBe("false");
+    expect(rows(element).map((row) => row.dataset["sessionId"])).not.toContain("child");
+    folderRows(element).find((row) => row.dataset["folderId"] === "f1")?.click();
+    await element.updateComplete;
+    expect(rows(element).map((row) => row.dataset["sessionId"])).toContain("child");
+  });
+
+  it("collects unread and busy sessions in a needs-attention group and selects the real row", async () => {
+    const onSelect = vi.fn();
+    vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => undefined);
+    const element = await mount({ onSelect, unreadSessionIds: new Set(["loose"]), sending: { root: true } });
+    expect(element.renderRoot.querySelector(".section-unread-count")).toBeNull();
+    const group = element.renderRoot.querySelector<HTMLElement>(".attention-row");
+    expect(group?.querySelector<HTMLElement>(".row-badges .attention-badge.unread")?.textContent).toBe("1");
+    expect(group?.querySelector<HTMLElement>(".row-badges .attention-badge.busy")?.textContent).toBe("1");
+    const attentionRows = [...element.renderRoot.querySelectorAll<HTMLElement>(".attention-session-row")];
+    expect(attentionRows.map((row) => row.dataset["attentionSessionId"])).toEqual(["loose", "root"]);
+
+    const f1 = folderRows(element).find((row) => row.dataset["folderId"] === "f1");
+    expect(f1?.querySelector(".attention-badge.busy")?.textContent).toBe("1");
+    expect(f1?.querySelector(".folder-main")?.lastElementChild?.classList.contains("row-badges")).toBe(true);
+    expect(f1?.querySelector(".action-menu .action-menu-toggle")).not.toBeNull();
+    expect(folderRows(element).find((row) => row.dataset["folderId"] === "ungrouped")?.querySelector(".attention-badge.unread")?.textContent).toBe("1");
+
+    attentionRows[0]?.click();
+    await Promise.resolve();
+    await element.updateComplete;
+    expect(onSelect).toHaveBeenCalledWith(expect.objectContaining({ id: "loose" }));
+    expect(attentionRows[0]?.classList.contains("selected")).toBe(false);
+    const looseSession = tree.sessions.find((candidate) => candidate.id === "loose");
+    if (looseSession === undefined) throw new Error("Missing loose session");
+    element.selectedSession = looseSession;
+    await element.updateComplete;
+    expect(rows(element).find((row) => row.dataset["sessionId"] === "loose")?.classList.contains("selected")).toBe(true);
+    expect(element.renderRoot.querySelector(".attention-session-row.selected")).toBeNull();
+  });
+
+  it("counts intervention-required sessions as needing attention, separately from busy", async () => {
+    const element = await mount({ sessionFlags: { root: { "core:intervention-required": true } } });
+    const group = element.renderRoot.querySelector<HTMLElement>(".attention-row");
+    expect(group?.querySelector(".attention-badge.needs-attention")?.textContent).toBe("1");
+    expect(group?.querySelector(".attention-badge.busy")).toBeNull();
+    expect(group?.querySelector(".attention-badge.unread")).toBeNull();
+    const f1 = folderRows(element).find((row) => row.dataset["folderId"] === "f1");
+    expect(f1?.querySelector(".attention-badge.needs-attention")?.textContent).toBe("1");
+    expect(f1?.querySelector(".attention-badge.busy")).toBeNull();
+    const attentionRow = element.renderRoot.querySelector<HTMLElement>('.attention-session-row[data-attention-session-id="root"]');
+    expect(attentionRow?.dataset["needsAttention"]).toBe("true");
+    expect(attentionRow?.dataset["busy"]).toBe("false");
+    expect(attentionRow?.querySelector(".activity-indicator.intervention-required")).not.toBeNull();
+  });
+
+  it("clears a name filter that hides an attention row's target when selecting it", async () => {
+    const onSelect = vi.fn();
+    vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => undefined);
+    const element = await mount({ onSelect, unreadSessionIds: new Set(["loose"]) });
+    const input = element.renderRoot.querySelector<HTMLInputElement>(".tree-search-input");
+    if (input === null) throw new Error("Missing search input");
+    input.value = "Root";
+    input.dispatchEvent(new Event("input", { bubbles: true }));
+    await element.updateComplete;
+    expect(rows(element).map((row) => row.dataset["sessionId"])).not.toContain("loose");
+    const attention = element.renderRoot.querySelector<HTMLElement>('.attention-session-row[data-attention-session-id="loose"]');
+    if (attention === null) throw new Error("Missing attention row");
+    attention.click();
+    await Promise.resolve();
+    await element.updateComplete;
+    await Promise.resolve();
+    expect(input.value).toBe("");
+    expect(rows(element).map((row) => row.dataset["sessionId"])).toContain("loose");
+  });
+
+  it("collapses every folder and expands back to the selected session from the toolbar toggle", async () => {
+    const selected = tree.sessions.find((candidate) => candidate.id === "root");
+    if (selected === undefined) throw new Error("Missing selected session");
+    const element = await mount({ selectedSession: selected });
+    await element.updateComplete;
+    const toggle = element.renderRoot.querySelector<HTMLButtonElement>(".tree-collapse-toggle");
+    if (toggle === null) throw new Error("Missing collapse toggle");
+    expect(toggle.getAttribute("aria-label")).toBe("Collapse all folders");
+    vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => undefined);
+    toggle.click();
+    await element.updateComplete;
+    expect(rows(element)).toEqual([]);
+    expect(element.renderRoot.querySelector<HTMLButtonElement>(".tree-collapse-toggle")?.getAttribute("aria-label")).toBe("Expand to the selected session");
+    expect(localStorage.getItem("pi-web-session-tree-preferences:v1")).toContain('"f1"');
+    element.renderRoot.querySelector<HTMLButtonElement>(".tree-collapse-toggle")?.click();
+    await element.updateComplete;
+    await Promise.resolve();
+    expect(rows(element).map((row) => row.dataset["sessionId"])).toEqual(["root", "child"]);
+    folderRows(element).find((row) => row.dataset["folderId"] === "ungrouped")?.click();
+    await element.updateComplete;
+    expect(rows(element).map((row) => row.dataset["sessionId"])).toEqual(["root", "child", "pinned", "loose"]);
+  });
+
+  it("toggles compact single-line rows with a last-active annotation and persists the density", async () => {
+    const element = await mount();
+    const toggle = element.renderRoot.querySelector<HTMLButtonElement>(".tree-density-toggle");
+    if (toggle === null) throw new Error("Missing density toggle");
+    expect(toggle.getAttribute("aria-pressed")).toBe("false");
+    const roomy = rows(element).find((row) => row.dataset["sessionId"] === "root");
+    expect(roomy?.querySelector(".session-secondary")?.textContent).toContain("message");
+    expect(roomy?.querySelector(".session-time")?.textContent?.trim()).not.toBe("");
+    expect(roomy?.querySelector(".session-time")?.getAttribute("title")).toContain("Last active");
+    toggle.click();
+    await element.updateComplete;
+    expect(element.renderRoot.querySelector<HTMLButtonElement>(".tree-density-toggle")?.getAttribute("aria-pressed")).toBe("true");
+    const compact = rows(element).find((row) => row.dataset["sessionId"] === "root");
+    expect(compact?.classList.contains("compact")).toBe(true);
+    expect(compact?.querySelector(".session-secondary")).toBeNull();
+    expect(compact?.querySelector(".session-meta")).toBeNull();
+    expect(compact?.querySelector(".session-compact-line .session-time")?.textContent?.trim()).not.toBe("");
+    expect(localStorage.getItem("pi-web-session-tree-preferences:v1")).toContain('"density":"compact"');
+    element.renderRoot.querySelector<HTMLButtonElement>(".tree-density-toggle")?.click();
+    await element.updateComplete;
+    expect(element.renderRoot.querySelector<HTMLButtonElement>(".tree-density-toggle")?.getAttribute("aria-pressed")).toBe("false");
+    expect(rows(element).find((row) => row.dataset["sessionId"] === "root")?.querySelector(".session-secondary")).not.toBeNull();
+  });
+
+  it("collapses folders with left/right and focuses the filter from a focused row", async () => {
+    const element = await mount();
+    const f2 = folderRows(element).find((row) => row.dataset["folderId"] === "f2");
+    if (f2 === undefined) throw new Error("Missing folder row");
+    f2.focus();
+    f2.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowLeft", bubbles: true, cancelable: true }));
+    await element.updateComplete;
+    expect(folderRows(element).find((row) => row.dataset["folderId"] === "f2")?.dataset["expanded"]).toBe("false");
+    folderRows(element).find((row) => row.dataset["folderId"] === "f2")?.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowRight", bubbles: true, cancelable: true }));
+    await element.updateComplete;
+    expect(folderRows(element).find((row) => row.dataset["folderId"] === "f2")?.dataset["expanded"]).toBe("true");
+
+    const root = rows(element).find((row) => row.dataset["sessionId"] === "root");
+    root?.focus();
+    root?.dispatchEvent(new KeyboardEvent("keydown", { key: "/", bubbles: true, cancelable: true }));
+    expect(element.shadowRoot?.activeElement).toBe(element.renderRoot.querySelector(".tree-search-input"));
   });
 
   it("offers rename and folder placement on an unsaved new session, without destructive full-session actions", async () => {

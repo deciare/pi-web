@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { NavigationTreeSession, SessionFolder } from "../../../shared/navigationTree";
-import { buildSessionTree, flattenFolders, flattenSessionNodes, isFolderDescendant, nestSessions, sortFolders } from "./folderTreeModel";
+import { buildSessionTree, flattenFolders, flattenSessionNodes, isFolderDescendant, nestSessions, sessionMatchesQuery, shortSessionAge, sortFolders } from "./folderTreeModel";
 
 const folder = (id: string, parentId: string | null, name = id): SessionFolder => ({ id, parentId, name });
 
@@ -127,6 +127,41 @@ describe("session folder tree model", () => {
     const depths = new Map(flattenSessionNodes(model.folders).map((node) => [node.session.id, node.depth]));
     expect(depths.get("in-outer")).toBe(1);
     expect(depths.get("in-inner")).toBe(2);
+  });
+
+  it("filters by session label while keeping ancestor branches, and keeps a matching folder's subtree", () => {
+    const folders = [folder("a", null, "Alpha"), folder("b", "a", "Beta")];
+    const sessions = [
+      session("keep", "2026-11-03T00:00:00Z", { name: "Deploy checklist" }),
+      session("drop", "2026-11-02T00:00:00Z", { name: "Unrelated" }),
+      session("under-b", "2026-11-01T00:00:00Z", { name: "In beta" }),
+    ];
+    const placements = { keep: ["a"], drop: ["a"], "under-b": ["b"] };
+    const byName = buildSessionTree({ sessions, folders, placements, pinnedSessionIds: [], filter: "all", query: "check" });
+    expect(ids(byName.folders)).toEqual(["a"]);
+    expect(flattenSessionNodes(byName.folders).map((node) => node.session.id)).toEqual(["keep"]);
+    expect(byName.folders[0]?.sessionCount).toBe(1);
+    expect(byName.visibleSessionCount).toBe(1);
+
+    const byFolder = buildSessionTree({ sessions, folders, placements, pinnedSessionIds: [], filter: "all", query: "alpha" });
+    expect(ids(byFolder.folders)).toEqual(["a", "b"]);
+    expect(flattenSessionNodes(byFolder.folders).map((node) => node.session.id).sort()).toEqual(["drop", "keep", "under-b"]);
+
+    const byNestedFolder = buildSessionTree({ sessions, folders, placements, pinnedSessionIds: [], filter: "all", query: "beta" });
+    expect(ids(byNestedFolder.folders)).toEqual(["a", "b"]);
+    expect(flattenSessionNodes(byNestedFolder.folders).map((node) => node.session.id)).toEqual(["under-b"]);
+    expect(sessionMatchesQuery(session("x", "2026-11-01T00:00:00Z", { name: "Deploy" }), "DEP")).toBe(true);
+  });
+
+  it("formats compact last-active annotations", () => {
+    const now = Date.parse("2026-12-24T12:00:00Z");
+    expect(shortSessionAge("2026-12-24T11:59:40Z", now)).toBe("");
+    expect(shortSessionAge("2026-12-24T11:55:00Z", now)).toBe("5m");
+    expect(shortSessionAge("2026-12-24T10:00:00Z", now)).toBe("2h");
+    expect(shortSessionAge("2026-12-21T12:00:00Z", now)).toBe("3d");
+    expect(shortSessionAge("2026-12-10T12:00:00Z", now)).toBe("2w");
+    expect(shortSessionAge("2026-10-24T12:00:00Z", now)).toBe("8w");
+    expect(shortSessionAge("2024-12-24T12:00:00Z", now)).toBe("104w");
   });
 
   it("detects descendant folders and flattens depth-first", () => {
