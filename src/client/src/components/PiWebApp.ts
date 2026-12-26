@@ -100,7 +100,10 @@ import "./ProjectList";
 import "./WorkspaceList";
 import { sessionLabel } from "../sessionLabels";
 import { unarchivedDescendantCounts } from "../sessionDescendants";
-import { sessionNavigationCandidates, sessionNavigationMessages, unreadSessionCount } from "./SessionList";
+import { sessionNavigationMessages } from "./SessionList";
+import { sessionNavigationCandidates, unreadSessionCount } from "../sessionNavigationHelpers";
+import { navigationTreeApi } from "../api/navigationTree";
+import type { FolderOperation, NavigationTreeSession, NavigationTreeSnapshot } from "../../../shared/navigationTree";
 import { buildMoveSessionTargets, type MoveSessionTarget } from "../moveSessionTargets";
 import "./MoveSessionDialog";
 import "./SessionCleanupDialog";
@@ -260,6 +263,10 @@ export class PiWebApp extends LitElement {
   private modelDialogScopeInvalidation = 0;
 
   @state() private navigationOrderVersion = 0;
+  /** Daemon-owned folder tree and flat session catalog, for the navigation panel. */
+  @state() private navigationTree: NavigationTreeSnapshot | undefined;
+  @state() private navigationTreeLoading = false;
+  private navigationTreeSeq = 0;
   private navigationOrderConnected = false;
   private readonly navigationOrder = new NavigationOrderController(navigationOrderPort, {
     onChange: () => { this.navigationOrderVersion += 1; },
@@ -806,6 +813,7 @@ export class PiWebApp extends LitElement {
     void this.loadClientConfig();
     void this.ensureGatewayPluginsLoaded();
     void this.loadProjectsAndRestoreRoute().finally(() => { this.schedulePiWebStatusRefresh(); });
+    void this.loadNavigationTree();
   }
 
   override disconnectedCallback(): void {
@@ -992,6 +1000,7 @@ export class PiWebApp extends LitElement {
       this.refreshCurrentWorkspaceSurface(),
       this.workspaces.refreshSelectedProjectTopology(),
       ...this.navigationOrderScopes().map((scope) => this.navigationOrder.load(scope)),
+      this.loadNavigationTree(),
     ]);
   }
 
@@ -1332,6 +1341,19 @@ export class PiWebApp extends LitElement {
         });
       }
       if (route.projectId === undefined || route.projectId === "") {
+        // A session outside every open project is addressable by id alone.
+        // Open it in place; no project/workspace selection is invented for it.
+        const unscoped = route.sessionId === undefined || isCreatingSessionId(route.sessionId)
+          ? undefined
+          : await this.findNavigationTreeSession(route.sessionId);
+        if (unscoped !== undefined && this.isCurrentRouteRestore(restoreSeq, navigation)) {
+          this.workspaces.clearSelection({ updateUrl: false });
+          await this.sessions.selectSession(unscoped, { deferChatLoading: false, updateUrl: false, navigation: selectionNavigation });
+          if (!this.isCurrentRouteRestore(restoreSeq, navigation)) return;
+          const finishOptions = await resolveToolRoute();
+          if (finishOptions !== undefined) await this.finishWorkspaceRouteRestore(routeSurface, finishOptions);
+          return;
+        }
         const error = this.state.error;
         this.workspaces.clearSelection({ updateUrl: false });
         if (error !== "") this.setState({ error });
@@ -1854,8 +1876,10 @@ export class PiWebApp extends LitElement {
     return this.selectMachineWithMemory(machine, options);
   }
 
+  /** A project opens on its most recent session; one with no sessions still opens, without one. */
   private selectProjectFromNavigation(project: Project): Promise<boolean> {
-    return this.navigateToProjectFromController(project);
+    const latest = this.navigationTreeSessionsFor({ projectId: project.id })[0];
+    return latest === undefined ? this.navigateToProjectFromController(project) : this.navigateToSessionFromController(latest);
   }
 
   private async navigateToProjectFromController(project: Project | undefined, options: NavigationDestinationOptions = {}): Promise<boolean> {
@@ -1869,7 +1893,8 @@ export class PiWebApp extends LitElement {
   }
 
   private selectWorkspaceFromNavigation(workspace: Workspace): Promise<boolean> {
-    return this.navigateToWorkspaceFromController(workspace);
+    const latest = this.navigationTreeSessionsFor({ projectId: workspace.projectId, workspaceId: workspace.id })[0];
+    return latest === undefined ? this.navigateToWorkspaceFromController(workspace) : this.navigateToSessionFromController(latest);
   }
 
   private async navigateToWorkspaceFromController(workspace: Workspace | undefined, options: NavigationDestinationOptions = {}): Promise<boolean> {
@@ -1886,12 +1911,25 @@ export class PiWebApp extends LitElement {
     return this.navigateToSessionFromController(session);
   }
 
+  /**
+   * The tree knows where each session lives, across projects and workspaces,
+   * so a tree row navigates to that scope rather than to whichever workspace
+   * happens to be selected. A session with no owning project keeps a route
+   * with only a session id, which `restoreRouteFor` opens directly.
+   */
   private async navigateToSessionFromController(session: SessionInfo | undefined, options: NavigationDestinationOptions = {}): Promise<boolean> {
     const current = machineNavigationSnapshotFromState(this.state, this.currentContributionQueryForState());
-    const workspace = this.state.selectedWorkspace;
+    const known = session === undefined ? undefined : this.navigationTree?.sessions.find((candidate) => candidate.id === session.id);
+    // A session the catalog has not seen yet (a just-created one) keeps the
+    // current workspace, exactly as the pre-tree navigator did. A catalog row
+    // without a project is deliberately unscoped instead.
+    const fallback = this.state.selectedWorkspace;
+    const projectId = known !== undefined ? known.projectId : fallback?.projectId;
+    const workspaceId = known !== undefined ? known.workspaceId : fallback?.id;
+    const scoped = session !== undefined && typeof projectId === "string" && typeof workspaceId === "string";
     const destination: MachineNavigationSnapshot = {
       ...current,
-      ...(session !== undefined && workspace !== undefined ? { projectId: workspace.projectId, workspaceId: workspace.id } : {}),
+      ...(scoped ? { projectId, workspaceId } : session === undefined ? {} : { projectId: undefined, workspaceId: undefined }),
       sessionId: session?.id,
     };
     if (!await this.commitAndRestoreNavigation(destination, options)) return false;
@@ -2153,6 +2191,7 @@ export class PiWebApp extends LitElement {
         void this.sessionUnread.refresh(machineId);
         void this.serverNotices.refresh(machineId);
         void this.navigationOrder.refreshSessionPins(machineId).catch(() => undefined);
+        void this.loadNavigationTree();
       },
       machineId,
     );
@@ -2201,6 +2240,7 @@ export class PiWebApp extends LitElement {
   }
 
   private handleRealtimeEvent(machineId: string, event: BrowserRealtimeEvent): void {
+    if (event.type === "navigation.changed") { void this.loadNavigationTree(); return; }
     if (event.type === "session-pins.changed") this.handleMachineActivityEvent(machineId, event);
     else if (event.type === "sessions.unread") this.sessionUnread.applyEvent(machineId, event);
     else if (event.type === "notices.updated") this.serverNotices.applyEvent(machineId, event);
@@ -2215,6 +2255,8 @@ export class PiWebApp extends LitElement {
         const idleSessionId = this.sessionWorkTransitions.observe(machineId, event);
         if (idleSessionId !== undefined) this.invalidateFilesForSessionActivity(machineId, idleSessionId);
       }
+      // New and renamed sessions change the tree's structure, not its liveness.
+      if (event.type === "session.created" || event.type === "session.name") void this.loadNavigationTree();
       this.sessions.applyGlobalEvent(event);
     }
   }
@@ -2242,6 +2284,8 @@ export class PiWebApp extends LitElement {
     const pendingMachineId = this.pendingRemoteRouteRestore?.machineId ?? "local";
     if (pendingMachineId !== (next.selectedMachine?.id ?? "local")) this.clearPendingRemoteRouteRestore();
     this.sessions.clearActiveSession();
+    this.forgetNavigationTree();
+    void this.loadNavigationTree();
     this.realtime.close();
     this.connectRealtime();
     this.closeSessionCleanupDialog();
@@ -2652,27 +2696,134 @@ export class PiWebApp extends LitElement {
   }
 
   private changeSessionPin(session: SessionInfo, action: "pin" | "unpin" | "toggle" | -1 | 1): void {
-    const scope = this.sessionPinScope();
-    if (!scope || session.parentSessionPath !== undefined) return;
-    const rootIds = new Set(this.state.sessions.filter((item) => item.parentSessionPath === undefined && item.archived !== true).map((item) => item.id));
-    void this.navigationOrder.mutate(scope, (ids) => {
-      if (action === "unpin") return ids.filter((id) => id !== session.id);
-      if (action === "pin" || action === "toggle") {
-        if (!rootIds.has(session.id)) return ids;
-        if (!ids.includes(session.id)) return [...ids, session.id];
-        return action === "toggle" ? ids.filter((id) => id !== session.id) : ids;
-      }
-      const visible = ids.filter((id) => rootIds.has(id));
-      const neighbor = visible[visible.indexOf(session.id) + action];
-      return neighbor === undefined ? ids : moveOrderedId(ids, visible, session.id, neighbor, action < 0 ? "before" : "after");
-    }).catch(() => undefined);
+    if (session.parentSessionPath !== undefined || this.navigationTree === undefined) return;
+    let ids = [...this.navigationTree.sessionIds];
+    if (action === "unpin") ids = ids.filter((id) => id !== session.id);
+    else if (action === "pin") ids = ids.includes(session.id) ? ids : [...ids, session.id];
+    else if (action === "toggle") ids = ids.includes(session.id) ? ids.filter((id) => id !== session.id) : [...ids, session.id];
+    else {
+      const index = ids.indexOf(session.id);
+      const neighbor = index + action;
+      if (index < 0 || neighbor < 0 || neighbor >= ids.length) return;
+      const first = ids[index];
+      const second = ids[neighbor];
+      if (first === undefined || second === undefined) return;
+      ids[index] = second;
+      ids[neighbor] = first;
+    }
+    void this.setNavigationPins(ids);
+  }
+
+  /** One writer per navigation structure; a stale revision is reloaded and retried once. */
+  private async writeNavigationTree<Result>(operation: (revision: number | undefined) => Promise<Result>): Promise<Result> {
+    try {
+      return await operation(this.navigationTree?.revision);
+    } catch (error) {
+      if (!(error instanceof HttpRequestError) || error.status !== 409) throw error;
+      await this.loadNavigationTree();
+      return await operation(this.navigationTree?.revision);
+    }
+  }
+
+  private async writeNavigationFolders(operations: readonly FolderOperation[]): Promise<void> {
+    const machineId = selectedMachineId(this.state);
+    await this.writeNavigationTree((revision) => navigationTreeApi.writeFolders({ operations, ...(revision === undefined ? {} : { revision }) }, machineId));
+    await this.loadNavigationTree();
+  }
+
+  private async setNavigationPlacement(sessionId: string, folderIds: readonly string[]): Promise<void> {
+    const machineId = selectedMachineId(this.state);
+    await this.writeNavigationTree(() => navigationTreeApi.setPlacement(sessionId, folderIds, machineId));
+    await this.loadNavigationTree();
+  }
+
+  /**
+   * Before the first catalog response, project the selected workspace's list
+   * into the same shape, so the tree is populated immediately instead of
+   * staying blank behind a network read.
+   */
+  private fallbackNavigationTree: { inputs: readonly unknown[]; tree: NavigationTreeSnapshot } | undefined;
+
+  private navigationTreeInput(): NavigationTreeSnapshot {
+    if (this.navigationTree !== undefined) return this.navigationTree;
+    const inputs = [this.state.sessions, this.state.selectedProject?.id, this.state.selectedWorkspace?.id];
+    const cached = this.fallbackNavigationTree;
+    if (cached?.inputs.every((value, index) => value === inputs[index]) === true) return cached.tree;
+    const tree: NavigationTreeSnapshot = {
+      revision: 0,
+      folders: [],
+      placements: {},
+      sessionIds: [],
+      sessions: this.state.sessions.map((session) => ({
+        ...session,
+        ...(this.state.selectedProject === undefined ? {} : { projectId: this.state.selectedProject.id }),
+        ...(this.state.selectedWorkspace === undefined ? {} : { workspaceId: this.state.selectedWorkspace.id }),
+      })),
+    };
+    this.fallbackNavigationTree = { inputs, tree };
+    return tree;
+  }
+
+  /** One guarded reader: a machine change or a newer refresh retires an older response. */
+  private async loadNavigationTree(): Promise<void> {
+    const machineId = selectedMachineId(this.state);
+    const seq = ++this.navigationTreeSeq;
+    this.navigationTreeLoading = true;
+    try {
+      const tree = await navigationTreeApi.load(machineId);
+      if (seq !== this.navigationTreeSeq || selectedMachineId(this.state) !== machineId) return;
+      this.navigationTree = tree;
+    } catch (error) {
+      if (seq !== this.navigationTreeSeq || selectedMachineId(this.state) !== machineId) return;
+      // An older remote daemon answers 404. Keep the flat selected-workspace
+      // fallback instead of reporting a failure on every load.
+      if (error instanceof HttpRequestError && error.status === 404) return;
+      this.browserErrors.reportLocalized(machineBrowserErrorScope(machineId), () => appFeedback.t("navigationTreeFailed", { detail: errorMessage(error) }));
+    } finally {
+      if (seq === this.navigationTreeSeq) this.navigationTreeLoading = false;
+    }
+  }
+
+  private forgetNavigationTree(): void {
+    this.navigationTreeSeq += 1;
+    this.navigationTree = undefined;
+    this.navigationTreeLoading = false;
+  }
+
+  private async findNavigationTreeSession(sessionId: string): Promise<NavigationTreeSession | undefined> {
+    if (this.navigationTree === undefined) await this.loadNavigationTree();
+    return this.navigationTree?.sessions.find((session) => session.id === sessionId && session.archived !== true);
+  }
+
+  private navigationTreeSessionsFor(scope: { projectId?: string | undefined; workspaceId?: string | undefined }): NavigationTreeSession[] {
+    return (this.navigationTree?.sessions ?? [])
+      .filter((session) => session.archived !== true && session.projectId === scope.projectId
+        && (scope.workspaceId === undefined || session.workspaceId === scope.workspaceId))
+      .sort((left, right) => Date.parse(right.modified) - Date.parse(left.modified));
+  }
+
+  /** Stable identities: transcript-only updates must not re-render navigation. */
+  private readonly navigationTreeWrites = Object.freeze({
+    folders: (operations: readonly FolderOperation[]) => this.writeNavigationFolders(operations),
+    placement: (sessionId: string, folderIds: readonly string[]) => this.setNavigationPlacement(sessionId, folderIds),
+    pins: (sessionIds: readonly string[]) => this.setNavigationPins(sessionIds),
+  });
+
+  private async setNavigationPins(sessionIds: readonly string[]): Promise<void> {
+    const machineId = selectedMachineId(this.state);
+    try {
+      await navigationTreeApi.savePins(sessionIds, machineId);
+    } catch (error) {
+      this.browserErrors.reportLocalized(machineBrowserErrorScope(machineId), () => appFeedback.t("navigationTreeFailed", { detail: errorMessage(error) }));
+      return;
+    }
+    await this.loadNavigationTree();
   }
 
   private renderNavigationPanel() {
     const scopes = this.navigationOrderScopes();
     const projectScope = scopes.find((scope) => scope.kind === "projects");
     const workspaceScope = scopes.find((scope) => scope.kind === "workspaces");
-    const sessionScope = scopes.find((scope) => scope.kind === "sessionPins");
     return html`
       <app-navigation-panel
         .machines=${this.state.machines}
@@ -2693,7 +2844,8 @@ export class PiWebApp extends LitElement {
         .sessions=${this.state.sessions}
         .projectSelectionLoading=${this.pendingProjectNavigation?.seq === this.navigationSelectionSeq && this.state.isLoadingWorkspaces}
         .sessionsLoading=${this.pendingProjectNavigation?.seq === this.navigationSelectionSeq && this.state.selectedWorkspace !== undefined && this.state.sessions.length === 0}
-        .pinnedRootIds=${guard([this.navigationOrderVersion, selectedMachineId(this.state), this.state.selectedWorkspace?.id], () => sessionScope ? [...this.navigationOrder.ids(sessionScope)] : [])}
+        .navigationTree=${this.navigationTreeInput()}
+        .navigationTreeLoading=${this.navigationTreeLoading}
         .sessionStatuses=${this.state.sessionStatuses}
         .sessionActivities=${this.state.sessionActivities}
         .sendingPrompts=${this.state.sendingPrompts}
@@ -2720,13 +2872,13 @@ export class PiWebApp extends LitElement {
         .onProjectSettings=${this.navigationActions.projectSettings}
         .onCloseProject=${this.navigationActions.closeProject}
         .onMoveProject=${this.navigationActions.moveProject}
-        .onReorderProject=${this.navigationActions.reorderProject}
         .onMoveWorkspace=${this.navigationActions.moveWorkspace}
-        .onReorderWorkspace=${this.navigationActions.reorderWorkspace}
         .onPinSession=${this.navigationActions.pinSession}
         .onUnpinSession=${this.navigationActions.unpinSession}
         .onMoveSessionPin=${this.navigationActions.moveSessionPin}
-        .onReorderSessionPin=${this.navigationActions.reorderSessionPin}
+        .onWriteFolders=${this.navigationTreeWrites.folders}
+        .onSetPlacement=${this.navigationTreeWrites.placement}
+        .onSetPins=${this.navigationTreeWrites.pins}
         .onSelectWorkspace=${this.navigationActions.selectWorkspace}
         .onDeleteWorkspace=${this.navigationActions.deleteWorkspace}
         .onViewWorkspaceRemovalOutput=${this.navigationActions.viewWorkspaceRemovalOutput}
@@ -3350,11 +3502,10 @@ export class PiWebApp extends LitElement {
 
   private sessionActions(): AppAction[] {
     const session = this.state.selectedSession;
-    const pinScope = this.sessionPinScope();
-    const canTogglePin = pinScope !== undefined && session !== undefined && !isCreatingSessionId(session.id)
+    const canTogglePin = session !== undefined && !isCreatingSessionId(session.id)
       && session.archived !== true && session.parentSessionPath === undefined
       && this.state.sessions.some((item) => item.id === session.id && item.archived !== true && item.parentSessionPath === undefined);
-    const pinned = pinScope !== undefined && session !== undefined ? this.navigationOrder.loadedIds(pinScope)?.includes(session.id) : undefined;
+    const pinned = session === undefined ? undefined : this.navigationTree?.sessionIds.includes(session.id);
     const chatIdentity = selectedChatIdentity(this.state);
     return [
       {

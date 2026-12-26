@@ -2,11 +2,7 @@ import { LocalizationController } from "../../localization/browser";
 import { appShellMessages as m } from "../../appShellMessages";
 import { stylesheetIntegrationCapability } from "../../plugins/styles";
 import { LitElement, css, html } from "lit";
-import { styleMap } from "lit/directives/style-map.js";
-import { NavigationSectionResizeController, type ResizableNavigationSection } from "../../appShell/navigationSectionResizeController";
-import type { NavigationSectionMeasurement } from "./NavigationSectionResizeHandle";
-import "./NavigationSectionResizeHandle";
-import { customElement, property, query, state } from "lit/decorators.js";
+import { customElement, property, query } from "lit/decorators.js";
 import type { Machine, MachineHealth, Project, SessionActivity, SessionInfo, SessionStatus, Workspace } from "../../api";
 import type { WorkspaceRemovalStatuses } from "../../workspaceDeletion";
 import type { MachineStatusSnapshot } from "../../../../shared/machineStatus";
@@ -19,10 +15,14 @@ import { uiButtonStyles } from "../ui/controlStyles";
 import { renderPanelToggleButton } from "./panelToggleButton";
 import "../MachineList";
 import "../MachineSwitcher";
-import "../ProjectList";
-import "../WorkspaceList";
-import type { SessionList } from "../SessionList";
-import "../SessionList";
+import "../ProjectSelector";
+import "../WorkspaceSelector";
+import "../SessionFolderTree";
+import type { SessionFolderTree } from "../SessionFolderTree";
+import type { ProjectSelector } from "../ProjectSelector";
+import type { WorkspaceSelector } from "../WorkspaceSelector";
+import type { FolderOperation } from "../../../../shared/navigationTree";
+import type { NavigationTreeSnapshot } from "../../../../shared/navigationTree";
 
 export type NavigationFocusTarget = NavigationSection | "chat";
 
@@ -48,7 +48,8 @@ export class AppNavigationPanel extends LitElement {
   @property({ type: Boolean }) projectSelectionLoading = false;
   @property({ type: Boolean }) sessionsLoading = false;
   @property({ attribute: false }) selectedSession?: SessionInfo;
-  @property({ attribute: false }) pinnedRootIds: string[] = [];
+  @property({ attribute: false }) navigationTree?: NavigationTreeSnapshot;
+  @property({ type: Boolean }) navigationTreeLoading = false;
   @property({ attribute: false }) sessionActivities: Record<string, SessionActivity> = {};
   @property({ attribute: false }) sessionStatuses: Record<string, SessionStatus> = {};
   @property({ attribute: false }) sendingPrompts: Record<string, true> = {};
@@ -83,6 +84,9 @@ export class AppNavigationPanel extends LitElement {
   @property({ attribute: false }) onPinSession?: (session: SessionInfo) => void;
   @property({ attribute: false }) onUnpinSession?: (session: SessionInfo) => void;
   @property({ attribute: false }) onMoveSessionPin?: (session: SessionInfo, direction: -1 | 1) => void;
+  @property({ attribute: false }) onWriteFolders?: (operations: readonly FolderOperation[]) => Promise<void>;
+  @property({ attribute: false }) onSetPlacement?: (sessionId: string, folderIds: readonly string[]) => Promise<void>;
+  @property({ attribute: false }) onSetPins?: (sessionIds: readonly string[]) => Promise<void>;
   @property({ attribute: false }) onReorderSessionPin?: ((session: SessionInfo, neighbor: SessionInfo, position: "before" | "after") => void) | undefined;
   @property({ attribute: false }) onSelectWorkspace?: (workspace: Workspace) => void | Promise<void>;
   @property({ attribute: false }) onDeleteWorkspace?: (workspace: Workspace) => void | Promise<void>;
@@ -112,64 +116,24 @@ export class AppNavigationPanel extends LitElement {
   @property({ attribute: false }) onFocusNavigationTarget?: (target: NavigationFocusTarget) => void | Promise<void>;
   @property({ attribute: false }) onCancelKeyboardNavigation?: () => void | Promise<void>;
 
-  private readonly sectionSizes = new NavigationSectionResizeController(this);
-  @state() private sectionMeasurements: Record<ResizableNavigationSection, NavigationSectionMeasurement> = {
-    projects: { height: 44, maxHeight: 44 },
-    workspaces: { height: 44, maxHeight: 44 },
-  };
-  private layoutObserver: ResizeObserver | undefined;
-  private observedLayoutElements: Element[] = [];
-
-  override connectedCallback(): void {
-    super.connectedCallback();
-    if (typeof ResizeObserver !== "undefined") {
-      this.layoutObserver = new ResizeObserver(() => { this.refreshSectionMeasurements(); });
-      this.requestUpdate();
-    }
-  }
-
-  override disconnectedCallback(): void {
-    this.layoutObserver?.disconnect();
-    this.layoutObserver = undefined;
-    this.observedLayoutElements = [];
-    super.disconnectedCallback();
-  }
-
-  protected override updated(): void {
-    if (this.layoutObserver === undefined) return;
-    const elements = [this, ...this.renderRoot.querySelectorAll("header, machine-list, project-list, workspace-list, session-list")];
-    if (elements.length === this.observedLayoutElements.length && elements.every((element, index) => element === this.observedLayoutElements[index])) return;
-    this.layoutObserver.disconnect();
-    for (const element of elements) this.layoutObserver.observe(element);
-    this.observedLayoutElements = elements;
-  }
-
-  private refreshSectionMeasurements(): void {
-    const projects = this.measureSection("projects");
-    const workspaces = this.measureSection("workspaces");
-    if (projects.height === this.sectionMeasurements.projects.height && projects.maxHeight === this.sectionMeasurements.projects.maxHeight
-      && workspaces.height === this.sectionMeasurements.workspaces.height && workspaces.maxHeight === this.sectionMeasurements.workspaces.maxHeight) return;
-    this.sectionMeasurements = { projects, workspaces };
-  }
-
   @query("machine-list") private machineList?: KeyboardNavigableSection;
   @query("machine-switcher") private machineSwitcher?: KeyboardNavigableSection;
-  @query("project-list") private projectList?: KeyboardNavigableSection;
-  @query("workspace-list") private workspaceList?: KeyboardNavigableSection;
-  @query("session-list") private sessionList?: SessionList;
+  @query("project-selector") private projectSelector?: ProjectSelector;
+  @query("workspace-selector") private workspaceSelector?: WorkspaceSelector;
+  @query("session-folder-tree") private sessionTree?: SessionFolderTree;
 
   automaticSessionCandidates(sessions: SessionInfo[]): SessionInfo[] {
     if (this.sessionsCollapsed) return [];
-    return this.sessionList?.automaticSessionCandidates(sessions) ?? [];
+    return this.sessionTree?.automaticSessionCandidates(sessions) ?? [];
   }
 
   async focusSection(section: NavigationSection): Promise<boolean> {
     await this.updateComplete;
     switch (section) {
       case "machines": return await this.focusNavigableSection(this.compact ? this.machineList : this.machineSwitcher);
-      case "projects": return await this.focusNavigableSection(this.projectList);
-      case "workspaces": return this.workspaceSelectionVisible && await this.focusNavigableSection(this.workspaceList);
-      case "sessions": return await this.focusNavigableSection(this.sessionList);
+      case "projects": return await this.focusNavigableSection(this.projectSelector);
+      case "workspaces": return this.workspaceSelectionVisible && await this.focusNavigableSection(this.workspaceSelector);
+      case "sessions": return await this.focusNavigableSection(this.sessionTree);
     }
   }
 
@@ -247,141 +211,87 @@ export class AppNavigationPanel extends LitElement {
         </div>
       </header>
       <div class="navigation-sections">
-      ${this.compact && shouldShowMachinesSection(this.machines) ? html`
-        <machine-list
-          .machines=${this.machines}
-          .selected=${this.selectedMachine}
-          .statuses=${this.machineStatuses}
-          .statusSnapshots=${this.machineStatusSnapshots}
+        ${this.compact && shouldShowMachinesSection(this.machines) ? html`
+          <machine-list
+            .machines=${this.machines}
+            .selected=${this.selectedMachine}
+            .statuses=${this.machineStatuses}
+            .statusSnapshots=${this.machineStatusSnapshots}
+            .collapsible=${this.collapsible}
+            .collapsed=${this.machinesCollapsed}
+            .onDetails=${this.onMachineDetails}
+            .onEdit=${this.onEditMachine}
+            .onToggleCollapsed=${() => { this.onToggleMachines?.(); }}
+            .onSelect=${(machine: Machine) => this.onSelectMachine?.(machine)}
+            .onRemove=${(machine: Machine) => this.onRemoveMachine?.(machine)}
+            .onFocusNextSection=${() => { this.focusNextFrom("machines"); }}
+            .onCancelKeyboardNavigation=${() => { this.cancelKeyboardNavigation(); }}
+          ></machine-list>
+        ` : null}
+        <project-selector
+          .projects=${this.projects}
+          .selected=${this.selectedProject}
+          .loading=${this.projectSelectionLoading}
+          .onSelect=${this.childCallbacks.selectProject}
+          .onProjectSettings=${this.onProjectSettings}
+          .onFocusNextSection=${this.childCallbacks.nextFromProjects}
+          .onCancelKeyboardNavigation=${this.childCallbacks.cancelKeyboardNavigation}
+        ></project-selector>
+        ${this.workspaceSelectionVisible && this.selectedProject !== undefined ? html`<workspace-selector
+          .workspaces=${this.workspaces}
+          .selected=${this.selectedWorkspace}
+          .loading=${this.projectSelectionLoading}
+          .workspaceLabelItems=${this.workspaceLabelItems}
+          .createAction=${this.createWorkspaceAction}
+          .onSelect=${this.childCallbacks.selectWorkspace}
+          .onFocusPreviousSection=${this.childCallbacks.previousFromWorkspaces}
+          .onFocusNextSection=${this.childCallbacks.nextFromWorkspaces}
+          .onCancelKeyboardNavigation=${this.childCallbacks.cancelKeyboardNavigation}
+        ></workspace-selector>` : null}
+        <session-folder-tree
+          .tree=${this.navigationTree}
+          .machineId=${this.selectedMachine?.id ?? "local"}
+          .selectedSession=${this.selectedSession}
+          .currentProjectId=${this.selectedProject?.id}
+          .currentWorkspaceId=${this.selectedWorkspace?.id}
+          .loading=${this.navigationTreeLoading || this.sessionsLoading}
+          .startingCount=${this.startingSessionCount}
+          .canStart=${this.canStartSession}
           .collapsible=${this.collapsible}
-          .collapsed=${this.machinesCollapsed}
-          .onDetails=${this.onMachineDetails}
-          .onEdit=${this.onEditMachine}
-          .onToggleCollapsed=${() => { this.onToggleMachines?.(); }}
-          .onSelect=${(machine: Machine) => this.onSelectMachine?.(machine)}
-          .onRemove=${(machine: Machine) => this.onRemoveMachine?.(machine)}
-          .onFocusNextSection=${() => { this.focusNextFrom("machines"); }}
-          .onCancelKeyboardNavigation=${() => { this.cancelKeyboardNavigation(); }}
-        ></machine-list>
-      ` : null}
-      <project-list
-        id="navigation-projects"
-        style=${styleMap(this.sectionSizeStyle("projects"))}
-        ?data-manual-size=${!this.compact && this.sectionSizes.height("projects") !== undefined}
-        .projects=${this.projects}
-        .machineId=${this.selectedMachine?.id ?? "local"}
-        .selected=${this.selectedProject}
-        .selectionLoading=${this.projectSelectionLoading}
-        .statusSnapshot=${this.selectedMachineStatusSnapshot()}
-        .collapsible=${this.collapsible}
-        .collapsed=${this.projectsCollapsed}
-        .onToggleCollapsed=${this.childCallbacks.toggleProjects}
-        .onSelect=${this.childCallbacks.selectProject}
-        .onProjectSettings=${this.onProjectSettings === undefined ? undefined : this.childCallbacks.projectSettings}
-        .onClose=${this.childCallbacks.closeProject}
-        .onMove=${this.childCallbacks.moveProject}
-        .onReorder=${this.onReorderProject === undefined ? undefined : this.childCallbacks.reorderProject}
-        .onFocusPreviousSection=${this.childCallbacks.previousFromProjects}
-        .onFocusNextSection=${this.childCallbacks.nextFromProjects}
-        .onCancelKeyboardNavigation=${this.childCallbacks.cancelKeyboardNavigation}
-      ></project-list>
-      ${this.projectsCollapsed ? null : this.renderSectionResizeHandle("projects")}
-      ${this.workspaceSelectionVisible ? html`<workspace-list
-        id="navigation-workspaces"
-        style=${styleMap(this.sectionSizeStyle("workspaces"))}
-        ?data-manual-size=${!this.compact && this.sectionSizes.height("workspaces") !== undefined}
-        .workspaces=${this.workspaces}
-        .createAction=${this.createWorkspaceAction}
-        .projectId=${this.selectedProject?.id ?? ""}
-        .selected=${this.selectedWorkspace}
-        .machineId=${this.selectedMachine?.id ?? "local"}
-        .statusSnapshot=${this.selectedMachineStatusSnapshot()}
-        .workspaceRemovalStatuses=${this.workspaceRemovalStatuses}
-        .collapsible=${this.collapsible}
-        .collapsed=${this.workspacesCollapsed}
-        .workspaceLabelItems=${this.workspaceLabelItems}
-        .onToggleCollapsed=${this.childCallbacks.toggleWorkspaces}
-        .onSelect=${this.childCallbacks.selectWorkspace}
-        .onDelete=${this.childCallbacks.deleteWorkspace}
-        .onViewRemovalOutput=${this.onViewWorkspaceRemovalOutput === undefined ? undefined : this.childCallbacks.viewWorkspaceRemovalOutput}
-        .onMove=${this.childCallbacks.moveWorkspace}
-        .onReorder=${this.onReorderWorkspace === undefined ? undefined : this.childCallbacks.reorderWorkspace}
-        .onFocusPreviousSection=${this.childCallbacks.previousFromWorkspaces}
-        .onFocusNextSection=${this.childCallbacks.nextFromWorkspaces}
-        .onCancelKeyboardNavigation=${this.childCallbacks.cancelKeyboardNavigation}
-      ></workspace-list>
-      ${this.workspacesCollapsed ? null : this.renderSectionResizeHandle("workspaces")}` : null}
-      <session-list
-        .sessions=${this.sessions}
-        .machineId=${this.selectedMachine?.id ?? "local"}
-        .projectId=${this.selectedWorkspace?.projectId ?? this.selectedProject?.id ?? ""}
-        .workspaceId=${this.selectedWorkspace?.id ?? ""}
-        .loading=${this.sessionsLoading}
-        .pinnedRootIds=${this.pinnedRootIds}
-        .onPin=${this.childCallbacks.pinSession}
-        .onUnpin=${this.childCallbacks.unpinSession}
-        .onMovePin=${this.childCallbacks.moveSessionPin}
-        .onReorderPin=${this.onReorderSessionPin === undefined ? undefined : this.childCallbacks.reorderSessionPin}
-        .statuses=${this.sessionStatuses}
-        .activities=${this.sessionActivities}
-        .sessionFlags=${this.selectedMachineStatusSnapshot()?.sessions}
-        .sending=${this.sendingPrompts}
-        .unreadSessionIds=${this.unreadSessionIds}
-        .selected=${this.selectedSession}
-        .sessionLabelItems=${this.sessionLabelItems}
-        .startingCount=${this.startingSessionCount}
-        .canStart=${this.canStartSession}
-        .collapsible=${this.collapsible}
-        .collapsed=${this.sessionsCollapsed}
-        .onToggleCollapsed=${this.childCallbacks.toggleSessions}
-        .onArchivedCollapsed=${this.childCallbacks.archivedCollapsed}
-        .onStart=${this.childCallbacks.startSession}
-        .onSelect=${this.childCallbacks.selectSession}
-        .onRename=${this.onRenameSession === undefined ? undefined : this.childCallbacks.renameSession}
-        .onArchive=${this.childCallbacks.archiveSession}
-        .onArchiveWithDescendants=${this.childCallbacks.archiveSessionWithDescendants}
-        .onArchiveMany=${this.childCallbacks.archiveSessions}
-        .onRestore=${this.childCallbacks.restoreSession}
-        .onDelete=${this.childCallbacks.deleteCachedNewSession}
-        .onDeleteArchived=${this.childCallbacks.deleteArchivedSession}
-        .onDeleteArchivedMany=${this.childCallbacks.deleteArchivedSessions}
-        .onDetachParent=${this.childCallbacks.detachParentSession}
-        .onMove=${this.childCallbacks.moveSession}
-        .onMarkRead=${this.childCallbacks.markSessionRead}
-        .onMarkUnread=${this.childCallbacks.markSessionUnread}
-        .onMarkReadMany=${this.childCallbacks.markSessionsRead}
-        .onReload=${this.childCallbacks.reloadSession}
-        .onCleanup=${this.childCallbacks.cleanupSessions}
-        .onFocusPreviousSection=${this.childCallbacks.previousFromSessions}
-        .onFocusNextSection=${this.childCallbacks.nextFromSessions}
-        .onCancelKeyboardNavigation=${this.childCallbacks.cancelKeyboardNavigation}
-      ></session-list>
+          .collapsed=${this.sessionsCollapsed}
+          .statuses=${this.sessionStatuses}
+          .activities=${this.sessionActivities}
+          .sessionFlags=${this.selectedMachineStatusSnapshot()?.sessions}
+          .sending=${this.sendingPrompts}
+          .unreadSessionIds=${this.unreadSessionIds}
+          .sessionLabelItems=${this.sessionLabelItems}
+          .onWriteFolders=${this.onWriteFolders}
+          .onSetPlacement=${this.onSetPlacement}
+          .onSetPins=${this.onSetPins}
+          .onSelect=${this.childCallbacks.selectSession}
+          .onStart=${this.childCallbacks.startSession}
+          .onToggleCollapsed=${this.onToggleSessions}
+          .onPin=${this.childCallbacks.pinSession}
+          .onUnpin=${this.childCallbacks.unpinSession}
+          .onMovePin=${this.childCallbacks.moveSessionPin}
+          .onArchive=${this.childCallbacks.archiveSession}
+          .onArchiveWithDescendants=${this.childCallbacks.archiveSessionWithDescendants}
+          .onRestore=${this.childCallbacks.restoreSession}
+          .onDelete=${this.childCallbacks.deleteCachedNewSession}
+          .onDeleteArchived=${this.childCallbacks.deleteArchivedSession}
+          .onDetachParent=${this.childCallbacks.detachParentSession}
+          .onMarkRead=${this.childCallbacks.markSessionRead}
+          .onMarkUnread=${this.childCallbacks.markSessionUnread}
+          .onReload=${this.childCallbacks.reloadSession}
+          .onMoveProject=${this.childCallbacks.moveSession}
+          .onRename=${this.onRenameSession}
+          .onCleanup=${this.childCallbacks.cleanupSessions}
+          .onFocusPreviousSection=${this.childCallbacks.previousFromSessions}
+          .onFocusNextSection=${this.childCallbacks.nextFromSessions}
+          .onCancelKeyboardNavigation=${this.childCallbacks.cancelKeyboardNavigation}
+        ></session-folder-tree>
       </div>
     `;
-  }
-
-  private sectionSizeStyle(section: ResizableNavigationSection): Record<string, string> {
-    const height = this.sectionSizes.height(section);
-    return this.compact || height === undefined ? {} : { "--navigation-section-height": `${String(height)}px` };
-  }
-
-  private renderSectionResizeHandle(section: ResizableNavigationSection) {
-    if (this.compact) return null;
-    return html`<navigation-section-resize-handle
-      .sectionLabel=${m.t(section === "projects" ? "projects" : "workspaces")}
-      .controls=${`navigation-${section}`}
-      .measurement=${this.sectionMeasurements[section]}
-      .onResize=${(height: number) => { this.sectionSizes.resize(section, height); }}
-      .onReset=${() => { this.sectionSizes.reset(section); }}
-    ></navigation-section-resize-handle>`;
-  }
-
-  private measureSection(section: ResizableNavigationSection): NavigationSectionMeasurement {
-    const target = this.renderRoot.querySelector<HTMLElement>(`#navigation-${section}`);
-    const height = target?.getBoundingClientRect().height ?? 44;
-    // Leave other sections where they are and preserve at least a session heading.
-    const sessionsHeight = this.sessionList?.getBoundingClientRect().height ?? 44;
-    return { height, maxHeight: Math.max(44, height + sessionsHeight - 44) };
   }
 
   /**
@@ -428,21 +338,11 @@ export class AppNavigationPanel extends LitElement {
       .actions-button { min-width: 44px; padding-inline: 0; }
     }
     .navigation-sections { display: flex; flex-direction: column; flex: 1 1 0px; min-height: 0; }
-    /* Projects and workspaces default to content height capped at a third of
-       the area below the header, matching sessions when both lists are long.
-       Explicit heights survive content/navigation changes; flex shrink only
-       constrains them when the viewport cannot fit every section's minimum.
-       Sessions take the remaining space. */
-    machine-list, project-list, workspace-list, session-list { box-sizing: border-box; flex: 1 1 0px; min-height: 0; overflow: hidden; border-bottom: 1px solid var(--pi-border-muted); }
-    project-list:not([collapsed]), workspace-list:not([collapsed]) { flex: 0 1 auto; max-height: calc(100% / 3); min-height: 44px; }
-    project-list[data-manual-size]:not([collapsed]), workspace-list[data-manual-size]:not([collapsed]) { flex-basis: var(--navigation-section-height); max-height: none; }
-    session-list:not([collapsed]) { min-height: 44px; }
-    :host([compact]) project-list:not([collapsed]), :host([compact]) workspace-list:not([collapsed]) { flex: 1 1 0px; max-height: none; }
-    /* A collapsed heading already owns its separator; do not add a second line. */
-    machine-list[collapsed],
-    project-list[collapsed],
-    workspace-list[collapsed],
-    session-list[collapsed] { flex: 0 0 auto; min-height: auto; overflow: hidden; border-bottom: 0; }
+    machine-list { box-sizing: border-box; flex: 1 1 0px; min-height: 0; overflow: hidden; border-bottom: 1px solid var(--pi-border-muted); }
+    project-selector, workspace-selector { flex: 0 0 auto; }
+    session-folder-tree { flex: 1 1 auto; min-height: 0; overflow: hidden; }
+    :host([compact]) machine-list:not([collapsed]) { flex: 1 1 0px; max-height: none; }
+    machine-list[collapsed] { flex: 0 0 auto; min-height: auto; overflow: hidden; border-bottom: 0; }
   `];
 }
 

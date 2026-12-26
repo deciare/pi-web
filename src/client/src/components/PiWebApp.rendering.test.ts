@@ -29,9 +29,10 @@ import type { ActionPalette } from "./ActionPalette";
 import { FormattedText } from "./FormattedText";
 import { ContentRendererHost } from "./ContentRendererHost";
 import { WorkspacePanel } from "./WorkspacePanel";
-import { WorkspaceList } from "./WorkspaceList";
-import { ProjectList } from "./ProjectList";
-import { SessionList } from "./SessionList";
+import { WorkspaceSelector } from "./WorkspaceSelector";
+import { SessionFolderTree } from "./SessionFolderTree";
+import { AppNavigationPanel } from "./appShell/AppNavigationPanel";
+import { ProjectSelector } from "./ProjectSelector";
 import { loadNavigationPreferences, moveNavigationTab, saveNavigationPreferences } from "../navigationPreferences";
 import { NavigationDialog } from "./appShell/NavigationDialog";
 import type { AppMobileMainTabs } from "./appShell/AppMobileMainTabs";
@@ -128,7 +129,7 @@ describe("application rendering boundaries", () => {
     expect(app.shadowRoot?.querySelector("chat-view")).toBeNull();
     expect(app.shadowRoot?.querySelector("prompt-editor")).toBeNull();
     expect(load).not.toHaveBeenCalled();
-    expect(app.shadowRoot?.querySelector("app-navigation-panel")?.shadowRoot?.querySelector("session-list")?.shadowRoot?.textContent).toContain("Current chat");
+    expect(app.shadowRoot?.querySelector("app-navigation-panel")?.shadowRoot?.querySelector("session-folder-tree")).toBeInstanceOf(SessionFolderTree);
 
     const selectTab = async (title: string) => {
       const tab = app.shadowRoot?.querySelector("app-mobile-main-tabs")?.shadowRoot?.querySelector<HTMLButtonElement>(`.mobile-tabs button[title="${title}"]`);
@@ -174,7 +175,7 @@ describe("application rendering boundaries", () => {
     await settle(app);
     expect(app.shadowRoot?.querySelector("chat-view")).toBeNull();
     expect(app.shadowRoot?.querySelector("prompt-editor")).toBeNull();
-    expect(app.shadowRoot?.querySelector("app-navigation-panel")?.shadowRoot?.querySelector("session-list")?.shadowRoot?.textContent).toContain("Current chat");
+    expect(app.shadowRoot?.querySelector("app-navigation-panel")?.shadowRoot?.querySelector("session-folder-tree")).toBeInstanceOf(SessionFolderTree);
     expect(load).not.toHaveBeenCalled();
 
     if (mobile) {
@@ -634,7 +635,7 @@ describe("application rendering boundaries", () => {
     await settle(app);
     frame();
     await settle(app);
-    const list = app.shadowRoot?.querySelector("app-navigation-panel")?.shadowRoot?.querySelector("session-list");
+    const list = app.shadowRoot?.querySelector("app-navigation-panel")?.shadowRoot?.querySelector("session-folder-tree");
     expect(list?.shadowRoot?.activeElement).toBeTruthy();
     expect(editor.view?.state.doc.toString()).toBe("unfinished");
     const dispatch: unknown = Reflect.get(app, "onKeyDown");
@@ -1266,14 +1267,14 @@ describe("application rendering boundaries", () => {
     const workspacePanel = app.shadowRoot?.querySelector("workspace-panel");
     if (!(workspacePanel instanceof WorkspacePanel)) throw new Error("Expected workspace panel");
     const workspaceRender = vi.spyOn(workspacePanel, "render");
-    const lists = [ProjectList, WorkspaceList, SessionList].map((component) => vi.spyOn(component.prototype, "render"));
+    const lists = [ProjectSelector, WorkspaceSelector, SessionFolderTree].map((component) => vi.spyOn(component.prototype, "render"));
     panelRender.mockClear();
 
     patchState(app, { messages: [{ role: "assistant", parts: [{ type: "text", text: "streaming" }] }] });
     await settle(app);
     expect(workspaceRender).not.toHaveBeenCalled();
     expect(panelRender).not.toHaveBeenCalled();
-    for (const render of lists) expect(render).not.toHaveBeenCalled();
+    expect(lists.map((render) => render.mock.calls.length)).toEqual([0, 0, 0]);
   });
 
   it("refreshes plugin surfaces on explicit invalidation and public context changes", async () => {
@@ -1295,7 +1296,8 @@ describe("application rendering boundaries", () => {
     expect(app.shadowRoot?.querySelector("workspace-panel")?.shadowRoot?.textContent).toContain("Refreshed: no session");
     expect(app.shadowRoot?.querySelector("app-mobile-main-tabs")?.shadowRoot?.querySelector(".tab-badge")?.textContent).toBe("Refreshed");
     const navigation = app.shadowRoot?.querySelector("app-navigation-panel");
-    expect(navigation?.shadowRoot?.querySelector("workspace-list")?.shadowRoot?.textContent).toContain("Refreshed");
+    if (!(navigation instanceof AppNavigationPanel)) throw new Error("Expected navigation panel");
+    expect(navigation.workspaceLabelItems(workspace).map((item) => item.type === "text" ? item.text : "")).toContain("Refreshed");
 
     panelRender.mockClear();
     patchState(app, { selectedSession: session, sessions: [session] });
@@ -1491,14 +1493,14 @@ it.each([false, true])("hides only folder workspace UI and retains its workspace
   app.requestUpdate();
   await settle(app);
   const navigation = () => app.shadowRoot?.querySelector("app-navigation-panel");
-  expect(navigation()?.shadowRoot?.querySelector("workspace-list")).toBeNull();
+  expect(navigation()?.shadowRoot?.querySelector("workspace-selector")).toBeNull();
   if (mobile) expect(app.shadowRoot?.querySelector("app-context-bar")?.shadowRoot?.querySelector('button[aria-label^="Workspace:"]')).toBeNull();
   expect(app.shadowRoot?.querySelector("workspace-panel")?.shadowRoot?.textContent).toContain("/repo/subdir");
 
   for (const status of ["provider", "degraded"] as const) {
     patchState(app, { workspaceResolution: { projectId: "project", status, diagnostics: [], workspaces: [workspace] } });
     await settle(app);
-    expect(navigation()?.shadowRoot?.querySelector("workspace-list")).toBeInstanceOf(WorkspaceList);
+    expect(navigation()?.shadowRoot?.querySelector("workspace-selector")).toBeInstanceOf(WorkspaceSelector);
     if (mobile) expect(app.shadowRoot?.querySelector("app-context-bar")?.shadowRoot?.querySelector('button[aria-label^="Workspace:"]')).not.toBeNull();
   }
 });

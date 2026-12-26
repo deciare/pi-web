@@ -33,7 +33,7 @@ import { PiWebApp } from "./PiWebApp";
 import { html, LitElement, render } from "lit";
 import { WorkspacePanel } from "./WorkspacePanel";
 import { AppNavigationPanel } from "./appShell/AppNavigationPanel";
-import { SessionList } from "./SessionList";
+import { SessionFolderTree } from "./SessionFolderTree";
 
 async function expectWorkspaceContentError(app: PiWebApp, message: string): Promise<void> {
   const host = document.createElement("div");
@@ -2274,8 +2274,8 @@ describe("PiWebApp plugin host", () => {
     if (!(panel instanceof AppNavigationPanel)) throw new Error("Navigation panel not rendered");
     panel.sessionsCollapsed = false;
     await panel.updateComplete;
-    const list = panel.shadowRoot?.querySelector("session-list");
-    if (!(list instanceof SessionList)) throw new Error("Session list not rendered");
+    const list = panel.shadowRoot?.querySelector("session-folder-tree");
+    if (!(list instanceof SessionFolderTree)) throw new Error("Session folder tree not rendered");
     await list.updateComplete;
     expect(list.shadowRoot?.querySelector(".session-labels")?.textContent).toContain("Leg 2");
     const context = contexts.at(-1);
@@ -2339,8 +2339,8 @@ describe("PiWebApp plugin host", () => {
     if (!(navigation instanceof AppNavigationPanel)) throw new Error("Navigation panel missing");
     navigation.sessionsCollapsed = false;
     await navigation.updateComplete;
-    const list = navigation.shadowRoot?.querySelector("session-list");
-    if (!(list instanceof SessionList)) throw new Error("Session list missing");
+    const list = navigation.shadowRoot?.querySelector("session-folder-tree");
+    if (!(list instanceof SessionFolderTree)) throw new Error("Session folder tree missing");
     await list.updateComplete;
     const button = list.shadowRoot?.querySelector<HTMLButtonElement>('button[aria-label="Open Relay workflow & notes, leg 2"]');
     expect(button).not.toBeNull();

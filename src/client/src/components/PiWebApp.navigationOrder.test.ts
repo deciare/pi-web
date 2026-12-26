@@ -2,15 +2,15 @@
 
 import { LitElement } from "lit";
 import { afterEach, expect, it, vi } from "vitest";
-import { initialAppState, type AppState } from "../appState";
+import { initialAppState } from "../appState";
 import type { Project, SessionInfo, Workspace } from "../api";
 import { NavigationOrderController, type NavigationOrderPort, type NavigationOrderScope } from "../controllers/navigationOrderController";
 import { PiWebApp } from "./PiWebApp";
 import { RealtimeSocket } from "../sessionSocket";
 import { AppNavigationPanel } from "./appShell/AppNavigationPanel";
-import { WorkspaceList } from "./WorkspaceList";
-import { SessionList, sessionNavigationMessages } from "./SessionList";
+import { sessionNavigationMessages } from "./SessionList";
 import type { AppAction } from "../actions";
+import { navigationTreeApi } from "../api/navigationTree";
 
 class NavigationOrderApp extends PiWebApp {
   override connectedCallback(): void { LitElement.prototype.connectedCallback.call(this); }
@@ -25,7 +25,7 @@ afterEach(() => {
   vi.unstubAllGlobals();
 });
 
-it("renders saved scoped orders and saves menu moves and root pins without ordering other sessions", async () => {
+it("renders the saved project order and writes flat session pins through the tree", async () => {
   vi.stubGlobal("requestAnimationFrame", () => 1);
   vi.stubGlobal("cancelAnimationFrame", () => undefined);
   const app = new NavigationOrderApp();
@@ -33,46 +33,38 @@ it("renders saved scoped orders and saves menu moves and root pins without order
   const projects = [project("a"), secondProject];
   const workspace: Workspace = { id: "ws", projectId: "a", label: "main", path: "/repo", isMain: true, effectiveConfig: {} };
   const root = session("root");
-  const sessions = [root, session("other")];
-  Reflect.set(app, "state", { ...initialAppState(), projects, selectedProject: projects[0], workspaces: [workspace], selectedWorkspace: workspace, sessions, mainView: "navigation" });
-  const save = vi.fn<NavigationOrderPort["save"]>((_scope, ids, revision) => Promise.resolve({ ids: [...ids], revision: revision + 1 }));
+  const child = { ...session("child"), parentSessionPath: root.path };
+  Reflect.set(app, "state", {
+    ...initialAppState(), projects, selectedProject: projects[0], workspaces: [workspace], selectedWorkspace: workspace,
+    sessions: [root, child], mainView: "navigation",
+  });
+  Reflect.set(app, "navigationTree", {
+    revision: 1,
+    folders: [],
+    placements: {},
+    sessionIds: [],
+    sessions: [root, child].map((item) => ({ ...item, projectId: "a", workspaceId: "ws" })),
+  });
   const load = vi.fn<NavigationOrderPort["load"]>((scope) => Promise.resolve({ ids: scope.kind === "projects" ? ["b", "a"] : [], revision: 0 }));
-  const controller = new NavigationOrderController({ load, save }, { onChange: () => { Reflect.set(app, "navigationOrderVersion", Number(Reflect.get(app, "navigationOrderVersion")) + 1); } });
+  const controller = new NavigationOrderController({ load, save: vi.fn() }, { onChange: () => { Reflect.set(app, "navigationOrderVersion", Number(Reflect.get(app, "navigationOrderVersion")) + 1); } });
   Reflect.set(app, "navigationOrder", controller);
-  const projectScope: NavigationOrderScope = { kind: "projects", machineId: "local" };
-  await controller.ensure(projectScope);
+  await controller.ensure({ kind: "projects", machineId: "local" });
   document.body.append(app);
   await app.updateComplete;
   const panel = app.shadowRoot?.querySelector("app-navigation-panel");
   if (!(panel instanceof AppNavigationPanel)) throw new Error("Missing navigation panel");
   await panel.updateComplete;
   expect(panel.projects.map((item) => item.id)).toEqual(["b", "a"]);
-  Reflect.set(app, "navigationOrderConnected", true);
-  const setState: unknown = Reflect.get(app, "setState");
-  if (typeof setState !== "function") throw new Error("Missing state setter");
-  const patch: Partial<AppState> = { error: "Unrelated state update" };
-  Reflect.apply(setState, app, [patch]);
-  expect(load).toHaveBeenCalledOnce();
-  panel.onMoveProject?.(secondProject, 1);
-  // Explicit scope load joins the controller's serialized mutation queue.
-  await controller.mutate(projectScope, (ids) => ids);
-  await app.updateComplete;
-  await panel.updateComplete;
-  expect(panel.projects.map((item) => item.id)).toEqual(["a", "b"]);
-  expect(save).toHaveBeenCalledWith(projectScope, ["a", "b"], 0);
 
-  panel.onPinSession?.(root);
-  const pinScope: NavigationOrderScope = { kind: "sessionPins", machineId: "local", projectId: "a", workspaceId: "ws" };
-  await controller.mutate(pinScope, (ids) => ids);
-  await app.updateComplete;
-  await panel.updateComplete;
-  expect(panel.pinnedRootIds).toEqual(["root"]);
-  expect(panel.sessions).toBe(sessions);
-  expect(save).toHaveBeenLastCalledWith(pinScope, ["root"], 0);
-
-  panel.onPinSession?.({ ...session("child"), parentSessionPath: root.path });
-  await controller.mutate(pinScope, (ids) => ids);
-  expect(save).toHaveBeenCalledTimes(2);
+  const savePins = vi.spyOn(navigationTreeApi, "savePins").mockResolvedValue({ sessionIds: ["root"] });
+  vi.spyOn(navigationTreeApi, "load").mockResolvedValue({
+    revision: 2, folders: [], placements: {}, sessionIds: ["root"],
+    sessions: [],
+  });
+  await panel.onPinSession?.(root);
+  expect(savePins).toHaveBeenCalledWith(["root"], "local");
+  await panel.onPinSession?.(child);
+  expect(savePins).toHaveBeenCalledOnce();
 });
 
 it("uses one shortcut to pin and unpin the selected root without changing other pins", async () => {
@@ -83,15 +75,19 @@ it("uses one shortcut to pin and unpin the selected root without changing other 
   const archived = { ...session("archived"), archived: true };
   const state = { ...initialAppState(), selectedWorkspace: workspace, sessions: [root, child, archived] };
   Reflect.set(app, "state", { ...state, selectedSession: root });
-  const actionId = "app.session.toggle-pin";
-  Reflect.set(app, "shortcutConfig", { [actionId]: "mod+shift+p" });
-  const scope: NavigationOrderScope = { kind: "sessionPins", machineId: "local", projectId: "a", workspaceId: "ws" };
-  const save = vi.fn<NavigationOrderPort["save"]>((_scope, ids, revision) => Promise.resolve({ ids: [...ids], revision: revision + 1 }));
-  const controller = new NavigationOrderController({ load: () => Promise.resolve({ ids: ["other-pin", "root"], revision: 1 }), save });
-  Reflect.set(app, "navigationOrder", controller);
+  Reflect.set(app, "shortcutConfig", { "app.session.toggle-pin": "mod+shift+p" });
+  let tree = {
+    revision: 1, folders: [], placements: {}, sessionIds: ["other-pin", "root"],
+    sessions: [root, child, archived].filter((item) => item.archived !== true).map((item) => ({ ...item, projectId: "a", workspaceId: "ws" })),
+  };
+  const savePins = vi.spyOn(navigationTreeApi, "savePins").mockImplementation(async (ids) => {
+    tree = { ...tree, revision: tree.revision + 1, sessionIds: [...ids] };
+    return { sessionIds: [...ids] };
+  });
+  vi.spyOn(navigationTreeApi, "load").mockImplementation(async () => tree);
   const getActions: unknown = Reflect.get(app, "getActions");
   if (!isActionProvider(getActions)) throw new Error("Missing action provider");
-  const pinAction = () => getActions.call(app).find(({ id }) => id === actionId);
+  const pinAction = () => getActions.call(app).find(({ id }) => id === "app.session.toggle-pin");
   // The render-only fixture does not connect the app's window listener.
   const dispatch: unknown = Reflect.get(app, "onKeyDown");
   if (typeof dispatch !== "function") throw new Error("Missing keyboard dispatcher");
@@ -101,78 +97,38 @@ it("uses one shortcut to pin and unpin the selected root without changing other 
     return event.defaultPrevented;
   };
 
-  // Before the saved pins load, the action must not claim it will add a pin.
+  // Before the tree catalog loads, the action must not claim it will add a pin,
+  // and the shortcut must not write an empty pin list over the saved one.
   expect(pinAction()?.title).toBe(sessionNavigationMessages.t("togglePin"));
   expect(pressShortcut()).toBe(true);
-  await controller.mutate(scope, (ids) => ids);
-  expect(save).toHaveBeenLastCalledWith(scope, ["other-pin"], 1);
+  await Promise.resolve();
+  expect(savePins).not.toHaveBeenCalled();
 
-  expect(pinAction()?.title).toBe(sessionNavigationMessages.t("pin"));
-  expect(pressShortcut()).toBe(true);
-  await controller.mutate(scope, (ids) => ids);
-  expect(save).toHaveBeenLastCalledWith(scope, ["other-pin", "root"], 2);
+  Reflect.set(app, "navigationTree", tree);
+  const flush = async () => {
+    for (let index = 0; index < 8; index += 1) await Promise.resolve();
+  };
   expect(pinAction()?.title).toBe(sessionNavigationMessages.t("unpin"));
   expect(pressShortcut()).toBe(true);
-  await controller.mutate(scope, (ids) => ids);
-  expect(save).toHaveBeenLastCalledWith(scope, ["other-pin"], 3);
+  await flush();
+  expect(savePins).toHaveBeenLastCalledWith(["other-pin"], "local");
+  expect(pinAction()?.title).toBe(sessionNavigationMessages.t("pin"));
+
+  expect(pressShortcut()).toBe(true);
+  await flush();
+  expect(savePins).toHaveBeenLastCalledWith(["other-pin", "root"], "local");
+  expect(pinAction()?.title).toBe(sessionNavigationMessages.t("unpin"));
+
+  expect(pressShortcut()).toBe(true);
+  await flush();
+  expect(savePins).toHaveBeenLastCalledWith(["other-pin"], "local");
+  expect(savePins).toHaveBeenCalledTimes(3);
 
   for (const selectedSession of [child, archived, undefined]) {
     Reflect.set(app, "state", { ...state, selectedSession });
     expect(pressShortcut()).toBe(false);
   }
-  await controller.mutate(scope, (ids) => ids);
-  expect(save).toHaveBeenCalledTimes(3);
-});
-
-it("wires workspace and pinned-root drops to their durable scopes without pruning hidden entries", async () => {
-  const app = new NavigationOrderApp();
-  const firstWorkspace: Workspace = { id: "ws-a", projectId: "a", label: "main", path: "/repo", isMain: true, effectiveConfig: {} };
-  const secondWorkspace: Workspace = { ...firstWorkspace, id: "ws-b", label: "branch", isMain: false };
-  const first = session("first");
-  const second = session("second");
-  const recent = session("recent");
-  const child = { ...session("child"), parentSessionPath: first.path };
-  Reflect.set(app, "state", {
-    ...initialAppState(), projects: [project("a")], selectedProject: project("a"),
-    workspaces: [firstWorkspace, secondWorkspace], selectedWorkspace: firstWorkspace,
-    sessions: [first, child, second, recent], mainView: "navigation",
-  });
-  const save = vi.fn<NavigationOrderPort["save"]>((_scope, ids, revision) => Promise.resolve({ ids: [...ids], revision: revision + 1 }));
-  const controller = new NavigationOrderController({
-    load: (scope) => Promise.resolve({ ids: scope.kind === "workspaces" ? ["hidden-workspace", "ws-a", "ws-b"] : ["hidden-pin", "first", "second"], revision: 4 }),
-    save,
-  }, { onChange: () => { Reflect.set(app, "navigationOrderVersion", Number(Reflect.get(app, "navigationOrderVersion")) + 1); } });
-  Reflect.set(app, "navigationOrder", controller);
-  const workspaceScope: NavigationOrderScope = { kind: "workspaces", machineId: "local", projectId: "a" };
-  const pinScope: NavigationOrderScope = { kind: "sessionPins", machineId: "local", projectId: "a", workspaceId: "ws-a" };
-  await Promise.all([controller.ensure(workspaceScope), controller.ensure(pinScope)]);
-  document.body.append(app);
-  await app.updateComplete;
-  const panel = app.shadowRoot?.querySelector("app-navigation-panel");
-  if (!(panel instanceof AppNavigationPanel)) throw new Error("Missing navigation panel");
-  await panel.updateComplete;
-  const workspaces = panel.shadowRoot?.querySelector("workspace-list");
-  const sessions = panel.shadowRoot?.querySelector("session-list");
-  if (!(workspaces instanceof WorkspaceList) || !(sessions instanceof SessionList)) throw new Error("Missing navigation lists");
-  await Promise.all([workspaces.updateComplete, sessions.updateComplete]);
-  expect(workspaces.projectId).toBe("a");
-  expect([sessions.machineId, sessions.projectId, sessions.workspaceId]).toEqual(["local", "a", "ws-a"]);
-  workspaces.onReorder?.(secondWorkspace, firstWorkspace, "before");
-  sessions.onReorderPin?.(second, first, "before");
-  await Promise.all([controller.mutate(workspaceScope, (ids) => ids), controller.mutate(pinScope, (ids) => ids)]);
-  expect(save).toHaveBeenCalledWith(workspaceScope, ["hidden-workspace", "ws-b", "ws-a"], 4);
-  expect(save).toHaveBeenCalledWith(pinScope, ["hidden-pin", "second", "first"], 4);
-  // Neither a recent root nor a child becomes a pin through the reorder boundary.
-  sessions.onReorderPin?.(recent, first, "before");
-  sessions.onReorderPin?.(child, first, "before");
-  await controller.mutate(pinScope, (ids) => ids);
-  expect(save).toHaveBeenCalledTimes(2);
-  panel.onReorderWorkspace = undefined;
-  panel.onReorderSessionPin = undefined;
-  await panel.updateComplete;
-  await Promise.all([workspaces.updateComplete, sessions.updateComplete]);
-  expect(workspaces.onReorder).toBeUndefined();
-  expect(sessions.onReorderPin).toBeUndefined();
+  expect(savePins).toHaveBeenCalledTimes(3);
 });
 
 it.each(["handleRealtimeEvent", "handleMachineActivityEvent"])("refreshes explicitly scoped pins through %s without using selected workspace", async (handler) => {

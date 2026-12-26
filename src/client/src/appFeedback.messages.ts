@@ -2,6 +2,7 @@ import { message } from "./localization/service";
 
 export default {
   navigationOrderFailed: message<{ detail: string }>("Failed to load or save navigation order: {detail}", "Navigation ordering failure; diagnostic stays unchanged"),
+  navigationTreeFailed: message<{ detail: string }>("Failed to load the session folder tree: {detail}", "Folder tree failure; diagnostic stays unchanged"),
   workspaceRemovalUnavailable: message("Workspace removal is not available", "Requested workspace has no supported removal action"),
   workspaceRemovalOutputWorkspaceUnavailable: message("The workspace that ran the command is no longer available.", "Reason the workspace removal terminal could not open"),
   workspaceRemovalOutputFailed: message<{ detail: string }>("Couldn’t open removal output: {detail}", "Workspace removal output could not open; diagnostic stays unchanged"),
