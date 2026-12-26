@@ -106,6 +106,11 @@ export interface SessionRouteService {
   forkFromTree(ref: SessionRouteRef, request: ClientSessionTreeForkRequest): Promise<ClientSessionTreeForkResult>;
   abort(ref: SessionRouteRef): Promise<void>;
   stop(ref: SessionRouteRef): void | Promise<void>;
+  /**
+   * Move one persisted session into a workspace of another registered
+   * project, returning the session as its new project lists it.
+   */
+  move(ref: SessionRouteRef, targetCwd: string): Promise<ClientSession>;
   archive(ref: SessionRouteRef): Promise<void>;
   archiveTree(ref: SessionRouteRef): Promise<ClientArchiveSessionsResponse>;
   restore(ref: SessionRouteRef): Promise<void>;

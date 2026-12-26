@@ -1109,6 +1109,7 @@ function parseSessionNotificationClearReason(value: unknown): SessionNotificatio
     case "delete":
     case "restore":
     case "archive-reconcile":
+    case "move":
     case "replacement":
     case "initialization-failed":
     case "service-dispose":

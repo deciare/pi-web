@@ -1102,6 +1102,33 @@ describe("session routes", () => {
     }
   });
 
+  it("moves a session into another workspace and reports why a move is refused", async () => {
+    const routeApp = Fastify({ logger: false });
+    await routeApp.register(fastifyWebsocket);
+    const eventHub = new SessionEventHub();
+    const routeService = new CapturingRouteSessionService();
+    registerSessionRoutes(routeApp, routeService, eventHub);
+
+    try {
+      const requestCwd = resolve("/repo");
+      const targetCwd = resolve("/other-repo");
+      const moved = await routeApp.inject({ method: "POST", url: "/sessions/session-1/move", payload: { cwd: requestCwd, targetCwd } });
+
+      expect(moved.statusCode).toBe(200);
+      expect(moved.json()).toMatchObject({ id: "session-1", cwd: targetCwd });
+      expect(routeService.moveCalls).toEqual([{ ref: { id: "session-1", cwd: requestCwd }, targetCwd }]);
+
+      routeService.moveError = new Error("Target must be a workspace of a registered project");
+      const refused = await routeApp.inject({ method: "POST", url: "/sessions/session-1/move", payload: { cwd: requestCwd, targetCwd } });
+
+      expect(refused.statusCode).toBe(400);
+      expect(refused.json()).toEqual({ error: "Target must be a workspace of a registered project" });
+    } finally {
+      await routeService.dispose();
+      await routeApp.close();
+    }
+  });
+
   it("projects images only on explicit reference opt-in for messages and both snapshots", async () => {
     const routeApp = Fastify({ logger: false });
     await routeApp.register(fastifyWebsocket);
@@ -1776,6 +1803,14 @@ class CapturingRouteSessionService implements SessionRouteService {
   archive(): never { throw unusedRouteMethod("archive"); }
   archiveTree(): never { throw unusedRouteMethod("archiveTree"); }
   restore(): never { throw unusedRouteMethod("restore"); }
+
+  readonly moveCalls: { ref: SessionRouteRef; targetCwd: string }[] = [];
+  moveError: Error | undefined;
+  move(ref: SessionRouteRef, targetCwd: string): Promise<ClientSession> {
+    this.moveCalls.push({ ref, targetCwd });
+    if (this.moveError !== undefined) return Promise.reject(this.moveError);
+    return Promise.resolve({ id: ref.id, path: "/tmp/session-1.jsonl", cwd: targetCwd, created: "2026-06-25T00:00:00.000Z", modified: "2026-06-25T00:00:00.000Z", messageCount: 0, firstMessage: "" });
+  }
 
   detachParent(): never { throw unusedRouteMethod("detachParent"); }
 }

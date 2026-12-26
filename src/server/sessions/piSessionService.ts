@@ -458,6 +458,26 @@ export interface PiSessionManagerGateway {
    */
   invalidateSessionFile(sessionFile: string): void;
   /**
+   * Relocate one persisted session file (and its PI WEB activity sidecar) into
+   * the store Pi resolves for `targetCwd`, rewriting the header's `cwd` to the
+   * target and returning the new path. PI WEB's summary memo must be
+   * invalidated for the old path by the caller.
+   */
+  moveSessionFile?(sessionFile: string, targetCwd: string): Promise<string>;
+  /**
+   * Session files in `cwd`'s store whose header records `sessionFile` as their
+   * parent. Header-only scan: no transcript bodies are parsed. Optional for the
+   * same reason as {@link moveSessionFile}.
+   */
+  childSessionFiles?(cwd: string, sessionFile: string): Promise<string[]>;
+  /**
+   * Rewrite one child's `parentSession` header when it names
+   * `previousParentSession`, so a moved parent stays the recorded parent. A
+   * header that names anyone else is left untouched. Optional for the same
+   * reason as {@link moveSessionFile}.
+   */
+  reparentSession?(sessionFile: string, previousParentSession: string, parentSession: string): Promise<void>;
+  /**
    * Read the active transcript branch without creating a runtime or writing the file.
    * Resolves `undefined` when the transcript file is absent (never persisted or
    * externally removed): there is no disk snapshot, and the runtime branch
@@ -4243,6 +4263,89 @@ export class PiSessionService implements SessionRouteService {
       this.sessionLifecycleRevision += 1;
     }
     await this.forgetUnreadSessions([{ sessionId: session.sessionId, cwd: session.sessionManager.getCwd() }]);
+  }
+
+  /**
+   * Move one persisted session into a workspace of another registered project.
+   *
+   * Project membership is derived twice — the session store directory names the
+   * workspace, and the file's header records `cwd` — so a move relocates the
+   * file *and* rewrites that header. The runtime is closed first: it appends by
+   * path, so a runtime left open would recreate a headerless file at the old
+   * location, and shutting down while the file still exists lets extension
+   * `session_shutdown` work land in the transcript that is about to move.
+   *
+   * Provenance links may cross projects. A child's header records its parent's
+   * absolute path, so a child that moves keeps a valid link (the parent did not
+   * move), and a parent that moves re-points each child's header at its new
+   * path. Both directions then show as roots in the other project's tree, which
+   * is what a per-project tree can honestly show.
+   *
+   * The one direction that genuinely breaks is an agent-spawned subsession on
+   * its own: its parent's transcript records the child's file path, and those
+   * entries are append-only. Such a child must be detached first.
+   */
+  async move(ref: PiSessionRef, targetCwd: string): Promise<ClientSession> {
+    const session = await this.getOrOpen(ref);
+    if (this.hasActiveWork(session)) throw new Error("Stop current session activity before moving it");
+    const sessionFile = session.sessionFile;
+    if (sessionFile === undefined || sessionFile === "") throw new Error("Session is not persisted");
+    const moveSessionFile = this.sessionManager.moveSessionFile?.bind(this.sessionManager);
+    const childSessionFiles = this.sessionManager.childSessionFiles?.bind(this.sessionManager);
+    const reparentSession = this.sessionManager.reparentSession?.bind(this.sessionManager);
+    if (moveSessionFile === undefined || childSessionFiles === undefined || reparentSession === undefined) {
+      throw new Error("This session store cannot move sessions");
+    }
+    const target = await this.resolveMoveTarget(targetCwd);
+    if (cwdPathsEqual(target, ref.cwd)) throw new Error("Session already belongs to that project");
+    const parentSessionPath = session.sessionManager.getHeader?.()?.parentSession;
+    if (parentSessionPath !== undefined && parentSessionPath !== "" && this.isTrackedSubsessionChild(session)) {
+      throw new Error("This session is a tracked subsession of another session; detach it first with Detach from parent in its row menu, then move it");
+    }
+    await this.runTreeExclusiveOperation(
+      [{ sessionId: session.sessionId, session }],
+      "Stop current session activity before moving it",
+      async () => {
+        const sessionId = session.sessionId;
+        // Collected before the move: a child is found by the parent path its
+        // header records, which stops matching once the parent has moved.
+        const children = await childSessionFiles(ref.cwd, sessionFile);
+        await this.closeActive(sessionId, { kind: "clear", reason: "move" });
+        const movedFile = await moveSessionFile(sessionFile, target);
+        for (const child of children) {
+          await reparentSession(child, sessionFile, movedFile);
+          // A same-size header rewrite is invisible to the summary memo.
+          this.sessionManager.invalidateSessionFile(child);
+        }
+        this.sessionManager.invalidateSessionFile(sessionFile);
+        this.workspaceActivity?.removeSession(sessionId, ref.cwd);
+        await this.forgetUnreadSessions([{ sessionId, cwd: ref.cwd }]);
+      },
+    );
+    const moved = (await this.sessionManager.list(target)).find((entry) => entry.id === session.sessionId);
+    if (moved === undefined) throw new Error("Session moved but is not listed in its new project");
+    return clientSessionFromListEntry(moved);
+  }
+
+  /** The canonical workspace path a move may target, or a reason it may not. */
+  private async resolveMoveTarget(targetCwd: string): Promise<string> {
+    if (targetCwd === "") throw new Error("targetCwd must not be empty");
+    const resolver = this.messageTargets ?? this.spawnTargets;
+    const workspace = resolver?.registeredWorkspace === undefined ? undefined : await resolver.registeredWorkspace(targetCwd);
+    if (workspace === undefined) throw new Error("Target must be a workspace of a registered project");
+    return workspace;
+  }
+
+  /**
+   * Whether this session was spawned as an agent-tracked subsession. Its own
+   * transcript carries the marker, and the daemon's registry knows it while the
+   * link is live; detaching ("Detach from parent" in the session's row menu) clears
+   * the header, which is the escape hatch a user has when they do want to move one.
+   */
+  private isTrackedSubsessionChild(session: PiAgentSession): boolean {
+    if (this.subsessionParents.has(session.sessionId)) return true;
+    const entries = session.sessionManager.getEntries?.() ?? session.sessionManager.getBranch();
+    return entries.some((entry) => parsePersistedChildSubsessionLink(entry)?.spawnedSessionId === session.sessionId);
   }
 
   async mutateQueueMessage(ref: PiSessionRef, input: SessionQueueMessageMutation): Promise<ClientSessionStatus> {
