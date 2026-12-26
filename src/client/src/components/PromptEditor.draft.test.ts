@@ -1,7 +1,9 @@
-import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+// @vitest-environment happy-dom
+import { afterEach, beforeEach, describe, expect, it } from "vitest";
 import { machineSessionKey } from "../machineKeys";
 import { loadDraft, saveDraft } from "../promptDraftStorage";
 import { PromptEditor } from "./PromptEditor";
+import { promptDocumentText, promptEditorView, requiredView, settleComposer } from "./promptEditor.testSupport";
 
 class MemoryStorage implements Storage {
   private readonly values = new Map<string, string>();
@@ -14,71 +16,67 @@ class MemoryStorage implements Storage {
   setItem(key: string, value: string): void { this.values.set(key, value); }
 }
 
+const editors: PromptEditor[] = [];
+
 beforeEach(() => {
   Object.defineProperty(globalThis, "localStorage", { value: new MemoryStorage(), configurable: true });
 });
 
 afterEach(() => {
+  for (const editor of editors) editor.remove();
+  editors.length = 0;
+  document.body.replaceChildren();
   Object.defineProperty(globalThis, "localStorage", { value: undefined, configurable: true });
 });
 
+/** A mounted composer whose editor has been given `text` and left with its caret at the end. */
+async function mountedEditor(machineId: string, sessionId: string, text: string): Promise<PromptEditor> {
+  const editor = new PromptEditor();
+  editor.machineId = machineId;
+  editor.sessionId = sessionId;
+  editors.push(editor);
+  document.body.append(editor);
+  const view = await promptEditorView(editor);
+  editor.replaceText(text);
+  await settleComposer();
+  view.focus();
+  return editor;
+}
+
 describe("PromptEditor draft replacement", () => {
-  it("replaces durable and CodeMirror text, moves the cursor, and resets completion state", () => {
-    const editor = new PromptEditor();
-    editor.machineId = "remote-a";
-    editor.sessionId = "session-1";
-    const dispatch = vi.fn<(transaction: unknown) => void>();
-    Reflect.set(editor, "draft", "/old");
+  it("replaces the durable draft and the document, moves the caret, and resets completion state", async () => {
+    const key = machineSessionKey("remote-a", "session-1");
+    const editor = await mountedEditor("remote-a", "session-1", "/old");
     Reflect.set(editor, "currentInputMode", { kind: "command" });
     Reflect.set(editor, "completions", [{ kind: "command", insertText: "/tree", replaceFrom: 0, replaceTo: 4 }]);
     Reflect.set(editor, "selectedIndex", 3);
     Reflect.set(editor, "requestVersion", 7);
-    Reflect.set(editor, "editor", {
-      state: { doc: { toString: () => "/old" } },
-      dispatch,
-    });
 
     editor.replaceText("!pwd");
+    await settleComposer();
 
-    expect(Reflect.get(editor, "draft")).toBe("!pwd");
-    expect(loadDraft(machineSessionKey("remote-a", "session-1"))).toBe("!pwd");
+    expect(editor.text).toBe("!pwd");
+    expect(promptDocumentText(editor)).toBe("!pwd");
+    expect(loadDraft(key)).toBe("!pwd");
     expect(Reflect.get(editor, "currentInputMode")).toEqual({ kind: "shell", excludeFromContext: false });
     expect(Reflect.get(editor, "completions")).toEqual([]);
     expect(Reflect.get(editor, "selectedIndex")).toBe(0);
     expect(Reflect.get(editor, "requestVersion")).toBe(8);
-    expect(dispatch).toHaveBeenCalledOnce();
-    const transaction = dispatch.mock.calls[0]?.[0];
-    if (!isRecord(transaction) || !isRecord(transaction["selection"])) throw new Error("Expected a CodeMirror replacement transaction");
-    expect(transaction["changes"]).toEqual({ from: 0, to: 4, insert: "!pwd" });
-    expect(transaction["selection"]["anchor"]).toBe(4);
-    expect(transaction["selection"]["head"]).toBe(4);
+    // Replacing the text leaves the caret after it, ready to continue typing.
+    const view = requiredView(editor);
+    expect(view.state.selection.from).toBe(view.state.doc.content.size - 1);
   });
 
-  it("clears an existing durable draft and CodeMirror document", () => {
-    const editor = new PromptEditor();
-    editor.machineId = "local";
-    editor.sessionId = "session-2";
+  it("clears an existing durable draft and the document", async () => {
     const key = machineSessionKey("local", "session-2");
-    const dispatch = vi.fn<(transaction: unknown) => void>();
-    Reflect.set(editor, "draft", "stale text");
-    Reflect.set(editor, "editor", {
-      state: { doc: { toString: () => "stale text" } },
-      dispatch,
-    });
+    const editor = await mountedEditor("local", "session-2", "stale text");
     saveDraft(key, "stale text");
 
     editor.replaceText("");
+    await settleComposer();
 
     expect(loadDraft(key)).toBe("");
-    const transaction = dispatch.mock.calls[0]?.[0];
-    if (!isRecord(transaction) || !isRecord(transaction["selection"])) throw new Error("Expected a CodeMirror clearing transaction");
-    expect(transaction["changes"]).toEqual({ from: 0, to: 10, insert: "" });
-    expect(transaction["selection"]["anchor"]).toBe(0);
-    expect(transaction["selection"]["head"]).toBe(0);
+    expect(promptDocumentText(editor)).toBe("");
     expect(Reflect.get(editor, "currentInputMode")).toEqual({ kind: "normal" });
   });
 });
-
-function isRecord(value: unknown): value is Record<string, unknown> {
-  return typeof value === "object" && value !== null;
-}

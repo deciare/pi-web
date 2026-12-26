@@ -228,7 +228,13 @@ describe("application rendering boundaries", () => {
     await settle(app);
     const editor = app.shadowRoot?.querySelector("prompt-editor");
     expect(editor).toBeInstanceOf(PromptEditor);
-    expect(deepActiveElement(document)).toBe(editor?.shadowRoot?.querySelector(".cm-content"));
+    if (!(editor instanceof PromptEditor)) throw new Error("Expected the composer");
+    // Focus lands on the editor's editable element, which Milkdown creates a
+    // tick after the composer itself mounts.
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const editable = editor.view?.dom;
+    expect(editable).toBeInstanceOf(HTMLElement);
+    expect(deepActiveElement(document)).toBe(editable);
   });
 
   it.each([
@@ -249,12 +255,12 @@ describe("application rendering boundaries", () => {
     await settle(app);
     const previousEditor = app.shadowRoot?.querySelector<PromptEditor>("prompt-editor") ?? undefined;
     expect(previousEditor?.disabled).toBe(previous === undefined ? undefined : true);
-    // Browsers cannot focus non-editable CodeMirror content; happy-dom can, so
-    // record editability at the moment focus arrives.
+    // Browsers cannot focus non-editable content; happy-dom can, so record
+    // editability at the moment focus arrives.
     const editableAtFocus: (string | null)[] = [];
     app.shadowRoot?.addEventListener("focusin", (event) => {
       const target = event.composedPath()[0];
-      if (target instanceof HTMLElement && target.classList.contains("cm-content")) editableAtFocus.push(target.getAttribute("contenteditable"));
+      if (target instanceof HTMLElement && target.classList.contains("ProseMirror")) editableAtFocus.push(target.getAttribute("contenteditable"));
     });
 
     const start: unknown = Reflect.get(app, "startSessionAndOpenChat");
@@ -264,8 +270,9 @@ describe("application rendering boundaries", () => {
 
     const editor = app.shadowRoot?.querySelector("prompt-editor");
     expect(editor).toBeInstanceOf(PromptEditor);
+    if (!(editor instanceof PromptEditor)) throw new Error("Expected the composer");
     if (previousEditor !== undefined) expect(editor).toBe(previousEditor);
-    expect(deepActiveElement(document)).toBe(editor?.shadowRoot?.querySelector(".cm-content"));
+    expect(deepActiveElement(document)).toBe(editor.view?.dom);
     expect(editableAtFocus).toEqual(["true"]);
   });
 
@@ -631,13 +638,13 @@ describe("application rendering boundaries", () => {
     const editor = promptEditor(app);
     const frame = manualAnimationFrames();
     editor.replaceText("unfinished");
-    editor.view?.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true, cancelable: true }));
+    editor.view?.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, composed: true, cancelable: true }));
     await settle(app);
     frame();
     await settle(app);
     const list = app.shadowRoot?.querySelector("app-navigation-panel")?.shadowRoot?.querySelector("session-folder-tree");
     expect(list?.shadowRoot?.activeElement).toBeTruthy();
-    expect(editor.view?.state.doc.toString()).toBe("unfinished");
+    expect(editor.text).toBe("unfinished");
     const dispatch: unknown = Reflect.get(app, "onKeyDown");
     if (typeof dispatch !== "function") throw new Error("Expected keyboard dispatcher");
     for (const key of ["w", "t"]) Reflect.apply(dispatch, app, [new KeyboardEvent("keydown", { key, cancelable: true })]);
@@ -1055,11 +1062,11 @@ describe("application rendering boundaries", () => {
     expect(notice?.previousElementSibling).toBe(editor);
     expect(editor.hasAttribute("inert")).toBe(true);
     expect(editor.disabled).toBe(true);
-    expect(editor.view?.contentDOM.getAttribute("contenteditable")).toBe("false");
+    expect(editor.view?.dom.getAttribute("contenteditable")).toBe("false");
     const sendButton = editor.shadowRoot?.querySelector<HTMLButtonElement>(".send-button");
     expect(sendButton?.disabled).toBe(true);
     sendButton?.click();
-    editor.view?.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, composed: true }));
+    editor.view?.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", ctrlKey: true, bubbles: true, composed: true }));
     expect(send).not.toHaveBeenCalled();
 
     const chat = app.shadowRoot?.querySelector("chat-view");
@@ -1075,10 +1082,10 @@ describe("application rendering boundaries", () => {
     expect(promptEditor(app)).toBe(editor);
     expect(editor.hasAttribute("inert")).toBe(false);
     expect(editor.disabled).toBe(false);
-    expect(editor.view?.contentDOM.getAttribute("contenteditable")).toBe("true");
-    expect(editor.view?.state.doc.toString()).toBe("Unsent draft");
+    expect(editor.view?.dom.getAttribute("contenteditable")).toBe("true");
+    expect(editor.text).toBe("Unsent draft");
     expect(editor.shadowRoot?.querySelector(".attachments")?.textContent).toContain("notes.txt");
-    expect(deepActiveElement(document)).toBe(editor.view?.contentDOM);
+    expect(deepActiveElement(document)).toBe(editor.view?.dom);
     sendButton?.click();
     expect(send).toHaveBeenCalledOnce();
   });

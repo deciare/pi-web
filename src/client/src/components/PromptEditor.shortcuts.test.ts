@@ -4,6 +4,7 @@ import { COMPOSER_SEND_DESKTOP, COMPOSER_SEND_MOBILE } from "../composerShortcut
 import { installPopoverFake } from "./anchoredPopup.testSupport";
 installPopoverFake();
 import { PromptEditor } from "./PromptEditor";
+import { pressKey, promptDocumentText, promptEditorView, setPromptDocument, settleComposer, requiredView } from "./promptEditor.testSupport";
 import { api, type SlashCommand } from "../api";
 
 afterEach(() => {
@@ -23,15 +24,14 @@ async function mount(shortcut: string | null | undefined, coarse = false) {
   editor.shortcuts = shortcut === undefined ? {} : { [COMPOSER_SEND_DESKTOP]: shortcut, [COMPOSER_SEND_MOBILE]: shortcut };
   editor.onSend = vi.fn();
   document.body.append(editor);
-  await editor.updateComplete;
+  await promptEditorView(editor);
   editor.replaceText("Hello");
+  await settleComposer();
   return editor;
 }
 
 function press(editor: PromptEditor, key: string, modifiers: KeyboardEventInit = {}) {
-  const event = new KeyboardEvent("keydown", { key, bubbles: true, composed: true, cancelable: true, ...modifiers });
-  editor.view?.contentDOM.dispatchEvent(event);
-  return event;
+  return pressKey(editor, key, modifiers);
 }
 
 describe("composer send behavior", () => {
@@ -82,11 +82,12 @@ describe("composer send behavior", () => {
 });
 
 describe("composer keyboard handling", () => {
-  it("inserts newlines with Enter/Shift+Enter and sends with the configured combination", async () => {
+  it("starts a block with Enter/Shift+Enter and sends with the configured combination", async () => {
     const editor = await mount("mod+enter");
     press(editor, "Enter");
     press(editor, "Enter", { shiftKey: true });
-    expect(editor.view?.state.doc.toString()).toBe("Hello\n\n");
+    // Both keys start a block — one text block and two empties — and neither sends.
+    expect(requiredView(editor).state.doc.childCount).toBe(3);
     expect(editor.onSend).not.toHaveBeenCalled();
     press(editor, "Enter", { ctrlKey: true });
     expect(editor.onSend).toHaveBeenCalledOnce();
@@ -99,6 +100,7 @@ describe("composer keyboard handling", () => {
     window.addEventListener("keydown", capture, true);
     try {
       editor.replaceText("");
+      await settleComposer();
       press(editor, "Enter", { ctrlKey: true });
       editor.disabled = true;
       await editor.updateComplete;
@@ -126,7 +128,7 @@ describe("composer keyboard handling", () => {
     editor.sessionId = "test-session";
     editor.cwd = "/repo";
     await editor.updateComplete;
-    editor.view?.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: "/tr" }, selection: { anchor: 3 } });
+    setPromptDocument(editor, "/tr");
     await vi.waitFor(() => {
       const menu = editor.shadowRoot?.querySelector("autocomplete-menu");
       expect(menu?.shadowRoot?.textContent).toContain("/tree");
@@ -135,7 +137,7 @@ describe("composer keyboard handling", () => {
     press(editor, "Enter");
     await editor.updateComplete;
     expect(editor.shadowRoot?.querySelector("autocomplete-menu")?.shadowRoot?.querySelector("[popover]")).toBeNull();
-    expect(editor.view?.state.doc.toString()).toBe("/tree ");
+    expect(promptDocumentText(editor)).toBe("/tree ");
     expect(editor.onSend).not.toHaveBeenCalled();
   });
 
@@ -144,14 +146,14 @@ describe("composer keyboard handling", () => {
     const editor = await mount("enter");
     editor.sessionId = "test-session"; editor.cwd = "/repo"; await editor.updateComplete;
     editor.view?.focus();
-    editor.view?.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: "/tr" }, selection: { anchor: 3 } });
+    setPromptDocument(editor, "/tr");
     await vi.waitFor(() => {
       expect(editor.shadowRoot?.querySelector("autocomplete-menu")?.shadowRoot?.querySelector("[popover]")).not.toBeNull();
     });
     const panel = editor.shadowRoot?.querySelector("autocomplete-menu")?.shadowRoot?.querySelector<HTMLElement>("[popover]");
     panel?.hidePopover();
     await editor.updateComplete;
-    expect(editor.view?.hasFocus).toBe(true);
+    expect(requiredView(editor).hasFocus()).toBe(true);
     press(editor, "Enter");
     expect(editor.onSend).toHaveBeenCalledOnce();
   });
@@ -165,7 +167,7 @@ describe("composer keyboard handling", () => {
     editor.onStop = vi.fn();
     editor.canStop = true;
     await editor.updateComplete;
-    editor.view?.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: "/tr" }, selection: { anchor: 3 } });
+    setPromptDocument(editor, "/tr");
     const popup = () => editor.shadowRoot?.querySelector("autocomplete-menu")?.shadowRoot?.querySelector("[popover]");
     await vi.waitFor(() => { expect(popup()).toBeTruthy(); });
     press(editor, "Escape");
@@ -177,8 +179,8 @@ describe("composer keyboard handling", () => {
     expect(editor.onFocusSessions).not.toHaveBeenCalled();
     expect(press(editor, "Escape").defaultPrevented).toBe(true);
     expect(editor.onFocusSessions).toHaveBeenCalledOnce();
-    expect(editor.view?.state.doc.toString()).toBe("/tr");
-    expect(editor.view?.state.selection.main.head).toBe(3);
+    expect(promptDocumentText(editor)).toBe("/tr");
+    expect(requiredView(editor).state.selection.from).toBe(4);
     expect(editor.onSend).not.toHaveBeenCalled();
     expect(editor.onStop).not.toHaveBeenCalled();
   });
@@ -191,15 +193,13 @@ describe("composer keyboard handling", () => {
     editor.sessionId = "test-session";
     editor.cwd = "/repo";
     await editor.updateComplete;
-    editor.view?.dispatch({ changes: { from: 0, to: editor.view.state.doc.length, insert: "/" }, selection: { anchor: 1 } });
+    setPromptDocument(editor, "/");
     expect(load).toHaveBeenCalledOnce();
     editor.onFocusSessions = vi.fn();
     press(editor, "Escape");
     expect(editor.onFocusSessions).not.toHaveBeenCalled();
     finish([{ name: "tree", source: "builtin" }]);
     await pending;
-    await Promise.resolve();
-    await editor.updateComplete;
     await editor.updateComplete;
     expect(editor.shadowRoot?.querySelector("autocomplete-menu")?.shadowRoot?.querySelector("[popover]")).toBeNull();
   });
@@ -214,7 +214,9 @@ describe("composer keyboard handling", () => {
     const editor = await mount(undefined, true);
     press(editor, "Enter");
     press(editor, "Enter", { shiftKey: true });
-    expect(editor.view?.state.doc.toString()).toBe("Hello\n\n");
+    // Both keys start a block — one text block and two empties — and neither sends.
+    expect(requiredView(editor).state.doc.childCount).toBe(3);
+    expect(editor.onSend).not.toHaveBeenCalled();
     expect(editor.onSend).not.toHaveBeenCalled();
     press(editor, "Shift", { shiftKey: true });
     press(editor, "Enter", { shiftKey: true });

@@ -10,6 +10,7 @@ import { PluginRegistry } from "../plugins/registry";
 import type { ApplicationPanelContext, PluginRuntimeContext, WorkspacePanelContext } from "../plugins/types";
 import { PiWebApp } from "./PiWebApp";
 import { PromptEditor } from "./PromptEditor";
+import { promptDocumentText, promptEditorView, settleComposer } from "./promptEditor.testSupport";
 
 const session: SessionInfo = { id: "conversation", cwd: "/repo", path: "/repo/session.jsonl", created: "now", modified: "now", messageCount: 1, firstMessage: "Hi" };
 const workspace: Workspace = { id: "workspace", projectId: "project", path: "/repo", label: "Main", isMain: true, effectiveConfig: {} };
@@ -121,7 +122,7 @@ describe("plugin context → composer → server submission", () => {
     await vi.waitFor(() => { expect(onRemove).toHaveBeenCalledExactlyOnceWith("submitted"); });
     await host.refresh();
     expect(editor.shadowRoot?.querySelector(".prompt-chip")).toBeNull();
-    expect(editor.view?.state.doc.toString()).toBe("");
+    expect(promptDocumentText(editor)).toBe("");
   });
 
   it("retains chips and the user's draft on failure, then retries successfully", async () => {
@@ -133,9 +134,10 @@ describe("plugin context → composer → server submission", () => {
     host.sendApi(request);
     const editor = await host.refresh();
     editor.replaceText("Question");
+    await settleComposer();
     editor.shadowRoot?.querySelector<HTMLButtonElement>(".send-button")?.click();
     await vi.waitFor(() => { expect(editor.shadowRoot?.querySelector('[role="alert"]')?.textContent).toContain("kept for retry"); });
-    expect(editor.view?.state.doc.toString()).toBe("Question");
+    expect(promptDocumentText(editor)).toBe("Question");
     expect(onRemove).not.toHaveBeenCalled();
     expect(editor.shadowRoot?.querySelector(".prompt-chip")).not.toBeNull();
     await host.refresh();
@@ -205,10 +207,12 @@ describe("plugin context → composer → server submission", () => {
     editor.shadowRoot?.querySelector<HTMLButtonElement>(".send-button")?.click();
     const replacement = await host.remount();
     replacement.replaceText("New draft after remount");
+    await settleComposer();
     accept?.({ accepted: true });
     await vi.waitFor(() => { expect(host.registry.promptChips.list({ machineId: "local", sessionId: session.id })).toEqual([]); });
     const restored = await host.remount();
-    expect(restored.view?.state.doc.toString()).toBe("New draft after remount");
+    await promptEditorView(restored);
+    expect(promptDocumentText(restored)).toBe("New draft after remount");
   });
 
   it("does not erase another conversation or edits made while a send is pending", async () => {
@@ -222,18 +226,20 @@ describe("plugin context → composer → server submission", () => {
     editor.shadowRoot?.querySelector<HTMLButtonElement>(".send-button")?.click();
     await host.select(local, { ...session, id: "other" });
     editor.replaceText("Next conversation draft");
+    await settleComposer();
     accept?.({ accepted: true });
     await vi.waitFor(() => { expect(host.registry.promptChips.list({ machineId: "local", sessionId: session.id })).toEqual([]); });
-    expect(editor.view?.state.doc.toString()).toBe("Next conversation draft");
+    expect(promptDocumentText(editor)).toBe("Next conversation draft");
     await host.select(local);
     prompt.setChip?.({ id: "note", label: "Note", text: "More context" });
     await host.refresh();
     editor.replaceText("Before send");
     editor.shadowRoot?.querySelector<HTMLButtonElement>(".send-button")?.click();
     editor.replaceText("Edited during send");
+    await settleComposer();
     accept?.({ accepted: true });
     await vi.waitFor(() => { expect(host.registry.promptChips.list({ machineId: "local", sessionId: session.id })).toEqual([]); });
-    expect(editor.view?.state.doc.toString()).toBe("Edited during send");
+    expect(promptDocumentText(editor)).toBe("Edited during send");
   });
 });
 

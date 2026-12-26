@@ -132,9 +132,12 @@ describe("PiWebApp global shortcut modality boundary", () => {
     editor.onSend = vi.fn();
     document.body.append(editor);
     await editor.updateComplete;
+    // Milkdown creates the view a tick after the element renders.
+    await new Promise((resolve) => setTimeout(resolve, 0));
     Object.defineProperty(app, "promptEditor", { configurable: true, value: editor });
     editor.replaceText("Hello");
-    const target = requiredElement(editor.view?.contentDOM, "composer input");
+    await new Promise((resolve) => setTimeout(resolve, 0));
+    const target = requiredElement(editor.view?.dom, "composer input");
 
     dispatchShortcutThroughApp(app, target);
     expect(editor.onSend).toHaveBeenCalledOnce();
