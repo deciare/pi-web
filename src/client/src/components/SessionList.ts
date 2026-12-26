@@ -91,6 +91,7 @@ export class SessionList extends LitElement implements KeyboardNavigableSection 
   @property({ attribute: false }) onDeleteArchived?: (session: SessionInfo) => void | Promise<void>;
   @property({ attribute: false }) onDeleteArchivedMany?: (sessions: SessionInfo[]) => void | Promise<void>;
   @property({ attribute: false }) onDetachParent?: (session: SessionInfo) => void;
+  @property({ attribute: false }) onMove?: (session: SessionInfo) => void;
   @property({ attribute: false }) onMarkRead?: (session: SessionInfo) => void;
   @property({ attribute: false }) onMarkUnread?: (session: SessionInfo) => void;
   @property({ attribute: false }) onMarkReadMany?: (sessions: SessionInfo[]) => void | Promise<void>;
@@ -611,6 +612,7 @@ export class SessionList extends LitElement implements KeyboardNavigableSection 
                   ${descendantCount > 0 ? html`<button class="ui-button ui-menu-item" title=${sessionNavigationMessages.t("archiveDescendantsTitle")} @click=${() => { this.openMenuSessionId = undefined; this.onArchiveWithDescendants?.(session); }}>${sessionNavigationMessages.t("archiveDescendants", { count: descendantCount })}</button>` : null}
                 ` : null}
                 ${session.parentSessionPath !== undefined ? html`<button class="ui-button ui-menu-item" title=${sessionNavigationMessages.t("detach")} @click=${() => { this.openMenuSessionId = undefined; this.onDetachParent?.(session); }}>${sessionNavigationMessages.t("detach")}</button>` : null}
+                ${canArchive ? html`<button class="ui-button ui-menu-item" title=${isWorking ? sessionNavigationMessages.t("stopBeforeMove") : sessionNavigationMessages.t("moveToProjectTitle")} ?disabled=${isWorking} @click=${() => { this.openMenuSessionId = undefined; this.onMove?.(session); }}>${sessionNavigationMessages.t("moveToProject")}</button>` : null}
                 ${canArchive ? html`<button class="ui-button ui-menu-item" title=${isWorking ? sessionNavigationMessages.t("stopBeforeReload") : sessionNavigationMessages.t("reloadTitle")} ?disabled=${isWorking} @click=${() => { this.openMenuSessionId = undefined; this.onReload?.(session); }}>${sessionNavigationMessages.t("reload")}</button>` : null}
               `}
         </div>

@@ -98,6 +98,7 @@ export class AppNavigationPanel extends LitElement {
   @property({ attribute: false }) onDeleteArchivedSession?: (session: SessionInfo) => void | Promise<void>;
   @property({ attribute: false }) onDeleteArchivedSessions?: (sessions: SessionInfo[]) => void | Promise<void>;
   @property({ attribute: false }) onDetachParentSession?: (session: SessionInfo) => void | Promise<void>;
+  @property({ attribute: false }) onMoveSession?: (session: SessionInfo) => void | Promise<void>;
   @property({ attribute: false }) onMarkSessionRead?: (session: SessionInfo) => void | Promise<void>;
   @property({ attribute: false }) onMarkSessionUnread?: (session: SessionInfo) => void | Promise<void>;
   @property({ attribute: false }) onMarkSessionsRead?: (sessions: SessionInfo[]) => void | Promise<void>;
@@ -203,6 +204,7 @@ export class AppNavigationPanel extends LitElement {
     deleteArchivedSession: (session: SessionInfo) => this.onDeleteArchivedSession?.(session),
     deleteArchivedSessions: (sessions: SessionInfo[]) => this.onDeleteArchivedSessions?.(sessions),
     detachParentSession: (session: SessionInfo) => this.onDetachParentSession?.(session),
+    moveSession: (session: SessionInfo) => this.onMoveSession?.(session),
     markSessionRead: (session: SessionInfo) => this.onMarkSessionRead?.(session),
     markSessionUnread: (session: SessionInfo) => this.onMarkSessionUnread?.(session),
     markSessionsRead: (sessions: SessionInfo[]) => this.onMarkSessionsRead?.(sessions),
@@ -344,6 +346,7 @@ export class AppNavigationPanel extends LitElement {
         .onDeleteArchived=${this.childCallbacks.deleteArchivedSession}
         .onDeleteArchivedMany=${this.childCallbacks.deleteArchivedSessions}
         .onDetachParent=${this.childCallbacks.detachParentSession}
+        .onMove=${this.childCallbacks.moveSession}
         .onMarkRead=${this.childCallbacks.markSessionRead}
         .onMarkUnread=${this.childCallbacks.markSessionUnread}
         .onMarkReadMany=${this.childCallbacks.markSessionsRead}

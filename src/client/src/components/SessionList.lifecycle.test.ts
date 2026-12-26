@@ -377,3 +377,39 @@ describe("SessionList first-commit derived state", () => {
     expect(scrollIntoView).not.toHaveBeenCalled();
   });
 });
+
+describe("session row menu actions", () => {
+  it("offers Move to project… and reports the session it belongs to", async () => {
+    const target = session("movable");
+    const list = createList([target]);
+    const onMove = vi.fn();
+    list.onMove = onMove;
+    document.body.append(list);
+    await list.updateComplete;
+
+    button(list, ".action-menu-toggle").click();
+    await list.updateComplete;
+
+    const moveItem = [...list.renderRoot.querySelectorAll<HTMLButtonElement>(".action-menu-panel button")].find((item) => item.textContent?.includes("Move to project"));
+    expect(moveItem).toBeDefined();
+    moveItem!.click();
+    expect(await list.updateComplete).toBe(true);
+
+    expect(onMove).toHaveBeenCalledWith(target);
+    expect(list.renderRoot.querySelector(".action-menu-panel")).toBeNull();
+  });
+
+  it("disables the move action while the session is working", async () => {
+    const target = session("busy");
+    const list = createList([target]);
+    list.statuses = { busy: { sessionId: "busy", isStreaming: true, isCompacting: false, isBashRunning: false, pendingMessageCount: 0, queuedMessages: [], tokens: { input: 0, output: 0, cacheRead: 0, cacheWrite: 0, total: 0 }, cost: 0 } };
+    document.body.append(list);
+    await list.updateComplete;
+
+    button(list, ".action-menu-toggle").click();
+    await list.updateComplete;
+
+    const moveItem = [...list.renderRoot.querySelectorAll<HTMLButtonElement>(".action-menu-panel button")].find((item) => item.textContent?.includes("Move to project"));
+    expect(moveItem?.disabled).toBe(true);
+  });
+});

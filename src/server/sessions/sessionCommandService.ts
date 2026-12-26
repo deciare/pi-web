@@ -126,6 +126,9 @@ export class SessionCommandService<TSession extends CommandSession = CommandSess
     if (name === "clone") return this.clone(active);
     if (name === "fork") return this.fork(active);
     if (name === "tree") return this.tree(session);
+    // The move itself is a browser flow (it needs the project picker and the
+    // navigation that follows), so the command only asks for the dialog.
+    if (name === "move") return { type: "moveSession" };
 
     return { type: "unsupported", message: `/${name} is not implemented in the web UI yet`, presentation: { kind: "commandResult", feedback: { code: "notImplemented", command: name } } };
   }

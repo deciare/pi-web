@@ -75,6 +75,8 @@ export interface SessionControllerDependencies {
   automaticSessionCandidates?: (sessions: SessionInfo[]) => SessionInfo[];
   replacePromptEditorText?: (replacement: PromptEditorTextReplacement) => void | Promise<void>;
   onSelectedSessionReady?: (selection: SelectedSessionReady) => void;
+  /** Opens the move-session dialog; the shell owns the project picker and the navigation that follows. */
+  onMoveSession?: (session: SessionInfo) => void;
   /** Capture before reading; publish only an accepted authoritative runtime snapshot. */
   observeSessionSnapshot?: (machineId: string, sessionId: string) => (status: SessionStatus) => void;
   /** Selection can be restored without joining a transcript hidden by the shell. */
@@ -158,6 +160,7 @@ export class SessionController {
   private readonly automaticSessionCandidates: (sessions: SessionInfo[]) => SessionInfo[];
   private readonly replacePromptEditorText: SessionControllerDependencies["replacePromptEditorText"];
   private readonly onSelectedSessionReady: SessionControllerDependencies["onSelectedSessionReady"];
+  private readonly onMoveSession: SessionControllerDependencies["onMoveSession"];
   private readonly observeSessionSnapshot: SessionControllerDependencies["observeSessionSnapshot"];
   private readonly isChatVisible: () => boolean;
   private readonly canRejoinSelectedSession: () => boolean;
@@ -216,6 +219,7 @@ export class SessionController {
     this.automaticSessionCandidates = deps.automaticSessionCandidates ?? ((sessions) => sessions);
     this.replacePromptEditorText = deps.replacePromptEditorText;
     this.onSelectedSessionReady = deps.onSelectedSessionReady;
+    this.onMoveSession = deps.onMoveSession;
     this.observeSessionSnapshot = deps.observeSessionSnapshot;
     this.isChatVisible = deps.isChatVisible ?? (() => true);
     this.canRejoinSelectedSession = deps.canRejoinSelectedSession ?? (() => true);
@@ -1208,6 +1212,22 @@ export class SessionController {
     } catch (error) {
       this.reportSessionError(session, machineId, error, errorOwner);
     }
+  }
+
+  /**
+   * Move a session into another project's workspace.
+   *
+   * The row leaves this project's list here; the caller owns the navigation
+   * that follows, because only the app shell knows the target project's
+   * workspace ids. Errors are thrown rather than reported, because the dialog
+   * that started the move is the surface that has to show them.
+   */
+  async moveSession(session: SessionInfo, targetCwd: string): Promise<SessionInfo> {
+    const machineId = selectedMachineId(this.getState());
+    const moved = await this.api.moveSession(session, targetCwd, machineId);
+    this.transcripts.discard(this.sessionCacheKey(session.id));
+    this.setState({ sessions: this.getState().sessions.filter((candidate) => candidate.id !== session.id) });
+    return moved;
   }
 
   async listModels() {
@@ -2246,6 +2266,11 @@ export class SessionController {
     }
     if (result.type === "tree") {
       this.setState({ treeDialog: result.tree });
+      return;
+    }
+    if (result.type === "moveSession") {
+      const session = this.getState().selectedSession;
+      if (session !== undefined && session.archived !== true) this.onMoveSession?.(session);
       return;
     }
     const message = result.message;

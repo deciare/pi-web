@@ -1541,6 +1541,8 @@ export type CommandResult =
   | { type: "done"; message?: string; presentation?: CommandResultPresentation; session?: SessionInfo; promptDraft?: string }
   | { type: "select"; requestId: string; title: string; presentation?: CommandResultPresentation; options: CommandOption[] }
   | { type: "tree"; tree: SessionTreeSnapshot }
+  /** Asks the browser to open the move-session dialog for the selected session. */
+  | { type: "moveSession" }
   | { type: "unsupported"; message: string; presentation?: CommandResultPresentation };
 
 /**
