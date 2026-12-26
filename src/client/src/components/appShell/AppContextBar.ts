@@ -6,6 +6,7 @@ import { LitElement, css, html } from "lit";
 import { customElement, property, query, state } from "lit/decorators.js";
 import type { Machine, Project, SessionInfo, Workspace } from "../../api";
 import { machineIconUrl } from "../../instanceIdentity";
+import { readHostIdentity } from "../../hostIdentity";
 import { machineMessages } from "../../machineMessages";
 import { shortSessionId } from "../../sessionLabels";
 import { renderNavigationMenuIcon } from "../tabIcons";
@@ -76,11 +77,11 @@ export class AppContextBar extends LitElement {
                   title=${machineMessages.t("detailsFor", { name: machine.name })}
                   aria-label=${machineMessages.t("detailsFor", { name: machine.name })}
                   @click=${() => { this.onMachineDetails?.(machine); }}>
-                  ${this.renderMachineChipContent(machine)}<span aria-hidden="true">⋯</span>
+                  ${this.renderMachineChipContent(machine, true)}<span aria-hidden="true">⋯</span>
                 </button>
               ` : html`
                 <span class="${machineChipClass} static" title=${machineContextTitle(machine)}>
-                  ${this.renderMachineChipContent(machine)}
+                  ${this.renderMachineChipContent(machine, true)}
                 </span>
               `}
           </li>
@@ -111,12 +112,16 @@ export class AppContextBar extends LitElement {
     `;
   }
 
-  private renderMachineChipContent(machine: Machine | undefined) {
+  private renderMachineChipContent(machine: Machine | undefined, identityChip = false) {
     const identity = machine ?? { id: "local", name: "PI-WEB", kind: "local" as const, createdAt: "", updatedAt: "" };
     const label = this.machines.length > 1 ? machineSelectionLabel(identity) : machineContextLabel(identity);
+    const hostIdentity = identityChip ? readHostIdentity(document) : undefined;
     return html`
       <img class="context-chip-icon" src=${machineIconUrl(identity)} alt="" @error=${this.hideBrokenIcon} />
-      <span class="context-value">${label}</span>
+      <span class="context-chip-text">
+        <span class="context-value">${label}</span>
+        ${hostIdentity === undefined ? null : html`<span class="context-host"><bdi>${hostIdentity}</bdi></span>`}
+      </span>
     `;
   }
 
@@ -204,6 +209,9 @@ export class AppContextBar extends LitElement {
     button.context-chip:hover { background: var(--pi-surface-hover); }
     .context-chip.empty { color: var(--pi-muted); }
     .context-kind { display: none; }
+    .context-chip-text { min-width: 0; display: grid; gap: 1px; }
+    /* The host line names the deployment, not the machine: local identity only. */
+    .context-host { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--pi-muted); font-size: 10px; line-height: 1.2; }
     .context-value { min-width: 0; overflow: visible; text-overflow: clip; white-space: nowrap; }
     button { cursor: pointer; }
   `;

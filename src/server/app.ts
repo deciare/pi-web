@@ -38,6 +38,7 @@ import { registerPiPackageRoutes } from "./piPackageRoutes.js";
 import { createPiWebStatusCache, type PiWebStatusCache } from "./piWebStatusCache.js";
 import { detectPiWebInstallation, getPiWebRuntime, getPiWebStatus, getPiWebVersionStatus } from "./piWebStatus.js";
 import { createDeploymentFlavorResolver, deploymentHtmlForFlavor } from "./deploymentIdentity.js";
+import { hostIdentityFromEnv, injectHostIdentity } from "./hostIdentity.js";
 import { registerDeploymentIdentityAssetRoutes } from "./deploymentIdentityRoutes.js";
 import type { PiWebDeploymentFlavor } from "./deploymentIdentity.js";
 import {
@@ -315,7 +316,7 @@ export async function buildApp(deps: AppDependencies = {}): Promise<FastifyInsta
       const bootstrap = html.includes("pi-web-theme-data")
         ? await createThemeBootstrap((preference) => readThemeSelection(themeCatalog, configService, preference), themeCatalog) : undefined;
       return reply.header("Cache-Control", "private, no-cache").type("text/html; charset=utf-8")
-        .send(deploymentHtmlForFlavor(injectThemeBootstrap(html, bootstrap), await deploymentFlavor()));
+        .send(deploymentHtmlForFlavor(injectHostIdentity(injectThemeBootstrap(html, bootstrap), hostIdentityFromEnv()), await deploymentFlavor()));
     };
     app.get("/", renderHtml);
     app.get("/index.html", renderHtml);

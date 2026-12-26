@@ -250,6 +250,26 @@ describe("single-machine info bubble", () => {
     expect(switcher.shadowRoot?.querySelector(".machine-switcher-button")).toBeNull();
   });
 
+  it("names the deployment host underneath the instance name", async () => {
+    const script = document.createElement("script");
+    script.id = "pi-web-host-data";
+    script.type = "application/json";
+    script.textContent = JSON.stringify({ host: "val" });
+    document.body.append(script);
+
+    const switcher = await mountSwitcher([machine("local", "local")], {});
+    const info = switcher.shadowRoot?.querySelector(".machine-info");
+
+    expect(info?.querySelector(".machine-switcher-label")?.textContent).toBe("local");
+    expect(info?.querySelector(".machine-host")?.textContent).toBe("val");
+  });
+
+  it("shows no host line when the page carries no host identity", async () => {
+    const switcher = await mountSwitcher([machine("local", "local")], {});
+
+    expect(switcher.shadowRoot?.querySelector(".machine-host")).toBeNull();
+  });
+
   it("keeps the URL in the tooltip alongside the machine name and icon", async () => {
     const switcher = await mountSwitcher([machine("local", "local")], {});
 
