@@ -17,20 +17,21 @@ import { DetailCopyController } from "./detailCopy";
 import { interventionRequiredLabel, renderActionActivityIndicator } from "./activityBadge";
 import type { KeyboardNavigableSection } from "./navigationFocus";
 import { activateSelectableRow, focusSelectedOrFirstSelectableRow, handleSelectableRowKeyboard } from "./selectableRow";
+import { uiTranscriptStyles } from "./ui/transcriptStyles";
 import { listStyles } from "./shared";
 import { sidebarListStyles } from "./sidebarListStyles";
 import { uiSelectionStyles } from "./ui/dialogStyles";
 import type { FolderNode, SessionNode } from "./folderTreeModel";
-import { buildSessionTree, countNested, flattenFolders, flattenSessionNodes, isFolderDescendant, treeRowActivityKind, treeRowIsWorking, treeRowUnread } from "./folderTreeModel";
+import { buildSessionTree, countNested, flattenFolders, flattenSessionNodes, isFolderDescendant, resolveSessionFolders, treeRowActivityKind, treeRowIsWorking, treeRowUnread } from "./folderTreeModel";
 import "./ModalSurface";
 import definitions from "./folderTree.messages";
 
 export const folderTreeMessages = localization.registerMessages("core.folderTree", definitions);
 const messages = folderTreeMessages;
 
-/** Collapsed folders and expanded subsession groups outlive this instance but not the browser tab. Folders start open. */
+/** Collapsed folders and subsession groups outlive this instance but not the browser tab. Both start open. */
 const collapsedFolders = new Set<string>();
-const expandedSessions = new Set<string>();
+const collapsedSessions = new Set<string>();
 
 function sessionLabel(session: { name?: string; firstMessage: string; id: string }): string {
   if (session.name !== undefined && session.name !== "") return session.name;
@@ -278,7 +279,7 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
       >
         ${this.renderGuides(node.depth)}
         <div class="action-main folder-main" part="main folder-main">
-          <span class="disclosure" part="disclosure" aria-hidden="true">${expanded ? "▾" : "▸"}</span>
+          <span class="disclosure ui-disclosure-indicator" part="disclosure" aria-hidden="true" aria-expanded=${String(expanded)}></span>
           <svg class="folder-icon" part="folder-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"></path></svg>
           <span class="folder-name ui-nav-row-label" part="label" dir="auto" title=${node.folder.name}>${node.folder.name}</span>
           <small class="folder-count" part="count">${messages.t("folderCount", { count: node.sessionCount })}</small>
@@ -316,7 +317,7 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
         @click=${(event: MouseEvent) => { activateSelectableRow(event, () => { this.toggleFolder("ungrouped"); }); }}
       >
         <div class="action-main folder-main" part="main folder-main">
-          <span class="disclosure" part="disclosure" aria-hidden="true">${expanded ? "▾" : "▸"}</span>
+          <span class="disclosure ui-disclosure-indicator" part="disclosure" aria-hidden="true" aria-expanded=${String(expanded)}></span>
           <svg class="folder-icon" part="folder-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"></path></svg>
           <span class="folder-name ui-nav-row-label" part="label">${messages.t("ungrouped")}</span>
           <small class="folder-count" part="count">${messages.t("folderCount", { count: countNested(nodes) })}</small>
@@ -341,7 +342,7 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
         @click=${(event: MouseEvent) => { activateSelectableRow(event, () => { this.archivedExpanded = !this.archivedExpanded; }); }}
       >
         <div class="action-main folder-main" part="main folder-main">
-          <span class="disclosure" part="disclosure" aria-hidden="true">${this.archivedExpanded ? "▾" : "▸"}</span>
+          <span class="disclosure ui-disclosure-indicator" part="disclosure" aria-hidden="true" aria-expanded=${String(this.archivedExpanded)}></span>
           <svg class="folder-icon" part="folder-icon" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="M3 7a2 2 0 0 1 2-2h4l2 2h8a2 2 0 0 1 2 2v9a2 2 0 0 1-2 2H5a2 2 0 0 1-2-2Z"></path></svg>
           <span class="folder-name ui-nav-row-label" part="label">${messages.t("archived")}</span>
           <small class="folder-count" part="count">${messages.t("folderCount", { count: nodes.length })}</small>
@@ -367,7 +368,7 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
     const pinned = this.tree?.sessionIds.includes(session.id) === true;
     const labelItems = this.sessionLabelItems(session);
     const hasChildren = node.children.length > 0;
-    const expanded = expandedSessions.has(session.id);
+    const expanded = !collapsedSessions.has(session.id);
     const open = this.openMenuSessionId === session.id;
     return html`
       <div
@@ -403,10 +404,12 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
         ${this.renderGuides(depth)}
         <div class="action-main ui-nav-row-main" part="main">
           <span class="action-name-line">
-            <span class="action-name ui-nav-row-label" dir="auto" title=${sessionLabel(session)} part="label">${node.hasMissingParent ? html`<span class="row-marker orphan-marker" part="marker" title=${messages.t("missingParentTitle")} aria-label=${messages.t("missingParent")}>↳</span>` : node.sessionDepth > 0 ? html`<span class="row-marker" part="marker">↳</span>` : null}${pinned ? html`<span class="pin-mark" part="marker" title=${messages.t("pin")}>★</span>` : null}${sessionLabel(session)}</span>
+            ${hasChildren ? html`<button class="session-disclosure ui-disclosure-indicator" part="disclosure" aria-expanded=${String(expanded)} aria-label=${messages.t("subsessions", { count: node.children.length })} title=${messages.t("subsessions", { count: node.children.length })} @click=${(event: MouseEvent) => { event.stopPropagation(); this.toggleSession(session.id); }}></button>` : null}
+            <span class="action-name ui-nav-row-label" dir="auto" title=${sessionLabel(session)} part="label">${node.hasMissingParent ? html`<span class="row-marker orphan-marker" part="marker" title=${messages.t("missingParentTitle")} aria-label=${messages.t("missingParent")}>↳</span>` : node.parentElsewhere ? html`<span class="row-marker orphan-marker" part="marker" title=${messages.t("parentElsewhereTitle")} aria-label=${messages.t("parentElsewhere")}>↳</span>` : node.sessionDepth > 0 ? html`<span class="row-marker" part="marker">↳</span>` : null}${pinned ? html`<span class="pin-mark" part="marker" title=${messages.t("pin")}>★</span>` : null}${sessionLabel(session)}</span>
           </span>
           <small class="session-secondary ui-nav-row-meta" part="meta">
             <span class="session-meta">${indicatorKind === "intervention-required" ? html`${interventionRequiredLabel()} · ` : null}${messages.t("sessionMeta", { state: this.sessionMetaState(session, status, activity), count: session.messageCount })}</span>
+            ${hasChildren ? html`<span class="session-label-separator" aria-hidden="true">·</span><span class="session-subsessions">${messages.t("subsessionCount", { count: node.children.length })}</span>` : null}
             ${labelItems.length === 0 ? null : html`<span class="session-label-separator" aria-hidden="true">·</span><span class="session-labels">${renderSessionLabelItems(labelItems)}</span>`}
           </small>
           ${renderActionActivityIndicator(indicatorKind, indicatorKind === "sending" ? messages.t("sending") : messages.t("active"), unread ? messages.t("unreadActivity") : undefined)}
@@ -415,12 +418,7 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
           <button class="ui-button ui-button--icon action-menu-toggle" aria-expanded=${String(open)} aria-controls=${sessionMenuId(session.id)} title=${messages.t("actions")} @click=${(event: MouseEvent) => { event.stopPropagation(); this.toggleSessionMenu(session.id); }}>⋯</button>
         </div>
       </div>
-      ${hasChildren ? html`
-        <button class="subsession-toggle ui-nav-row-disclosure" style=${`--depth:${String(depth)}`} aria-expanded=${String(expanded)} @click=${(event: MouseEvent) => { event.stopPropagation(); this.toggleSession(session.id); }}>
-          ${messages.t("subsessions", { count: node.children.length })}
-        </button>
-        ${expanded ? node.children.map((child) => this.renderSession(child)) : null}
-      ` : null}
+      ${hasChildren && expanded ? node.children.map((child) => this.renderSession(child)) : null}
     `;
   }
 
@@ -456,6 +454,9 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
                 ${this.onRename === undefined ? null : html`<button class="ui-button ui-menu-item" @click=${() => { this.closeMenus(); this.onRename?.(session); }}>${messages.t("renameSession")}</button>`}
                 <button class="ui-button ui-menu-item" @click=${() => { this.closeMenus(); void this.onMoveProject?.(session); }}>${messages.t("moveToProject")}</button>
                 <button class="ui-button ui-menu-item" @click=${() => { this.closeMenus(); this.moveTarget = session; }}>${messages.t("moveToFolder")}</button>
+                ${session.parentSessionPath !== undefined && this.tree.placements[session.id] !== undefined
+                  ? html`<button class="ui-button ui-menu-item" title=${messages.t("followParentTitle")} @click=${() => { this.closeMenus(); void this.setPlacement(session.id, []); }}>${messages.t("followParent")}</button>`
+                  : null}
                 ${treeRowUnread(session, this.unreadSessionIds)
                   ? html`<button class="ui-button ui-menu-item" @click=${() => { this.closeMenus(); void this.onMarkRead?.(session); }}>${messages.t("markAsRead")}</button>`
                   : session.agentSubsession === true ? null : html`<button class="ui-button ui-menu-item" @click=${() => { this.closeMenus(); void this.onMarkUnread?.(session); }}>${messages.t("markAsUnread")}</button>`}
@@ -513,7 +514,15 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
   private renderMoveDialog(): TemplateResult | undefined {
     if (this.moveTarget === undefined || this.tree === undefined) return undefined;
     const target = this.moveTarget;
-    const currentFolder = this.tree.placements[target.id]?.[0] ?? null;
+    const hasParent = target.parentSessionPath !== undefined;
+    const currentFolder = resolveSessionFolders({
+      sessions: this.tree.sessions,
+      folders: this.tree.folders,
+      placements: this.tree.placements,
+      filter: this.filter,
+      currentProjectId: this.currentProjectId,
+      currentWorkspaceId: this.currentWorkspaceId,
+    }).get(target.id) ?? null;
     const folders = flattenFolders(this.tree.folders);
     return html`
       <modal-surface .onClose=${() => { this.moveTarget = undefined; }} .busy=${this.busy} .label=${messages.t("moveToFolderTitle")}>
@@ -522,10 +531,10 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
           <button class="ui-button ui-button--icon" type="button" ?disabled=${this.busy} @click=${() => { this.moveTarget = undefined; }} aria-label=${messages.t("close")}>×</button>
         </header>
         <div class="ui-dialog-body">
-          <small class="hint">${messages.t("moveToFolderLead")}</small>
+          <small class="hint">${hasParent ? messages.t("moveToFolderParentLead") : messages.t("moveToFolderLead")}</small>
           <div class="ui-selection-list">
             <button class="ui-button ui-selection-option" type="button" ?disabled=${this.busy || currentFolder === null} @click=${() => { void this.moveSession(target, null); }}>
-              <span>${messages.t("ungroupedTarget")}</span>
+              <span>${hasParent ? messages.t("followParent") : messages.t("ungroupedTarget")}</span>
             </button>
             ${folders.map(({ folder, depth }) => html`
               <button class="ui-button ui-selection-option ${depth > 0 ? "nested" : ""}" type="button" style=${`--folder-depth:${String(depth)}`} ?disabled=${this.busy || currentFolder === folder.id} @click=${() => { void this.moveSession(target, folder.id); }}>
@@ -555,8 +564,8 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
   }
 
   private toggleSession(id: string): void {
-    if (expandedSessions.has(id)) expandedSessions.delete(id);
-    else expandedSessions.add(id);
+    if (collapsedSessions.has(id)) collapsedSessions.delete(id);
+    else collapsedSessions.add(id);
     this.expansionRevision += 1;
   }
 
@@ -724,7 +733,17 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
     const selected = this.selectedSession;
     if (selected === undefined || this.tree === undefined) return;
     let changed = false;
-    let folderId = this.tree.placements[selected.id]?.[0];
+    // The rendered folder can be inherited from an ancestor, so take it from
+    // the same projection the tree uses rather than from the placement map.
+    const model = this.model();
+    const node = model === undefined ? undefined : [
+      ...flattenSessionNodes(model.folders),
+      ...flattenSessionNodes(model.ungrouped),
+      ...flattenSessionNodes(model.archived),
+    ].find((candidate) => candidate.session.id === selected.id);
+    let folderId = node === undefined
+      ? this.tree.placements[selected.id]?.[0]
+      : node.folderId ?? undefined;
     const seen = new Set<string>();
     while (folderId !== undefined && !seen.has(folderId)) {
       seen.add(folderId);
@@ -734,7 +753,7 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
       }
       folderId = this.tree.folders.find((folder) => folder.id === folderId)?.parentId ?? undefined;
     }
-    // A selected row nested under a subsession toggle needs its toggle open too.
+    // A selected row nested under a subsession parent needs that parent open too.
     const byPath = new Map(this.tree.sessions.filter((session) => session.path !== "").map((session) => [session.path, session]));
     let parentPath = selected.parentSessionPath;
     const seenPaths = new Set<string>();
@@ -742,10 +761,7 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
       seenPaths.add(parentPath);
       const parent = byPath.get(parentPath);
       if (parent === undefined) break;
-      if (!expandedSessions.has(parent.id)) {
-        expandedSessions.add(parent.id);
-        changed = true;
-      }
+      if (collapsedSessions.delete(parent.id)) changed = true;
       parentPath = parent.parentSessionPath;
     }
     if (selected.archived === true && !this.archivedExpanded) {
@@ -760,7 +776,7 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
     this.renderRoot.querySelector<HTMLElement>(".session-row.selected")?.scrollIntoView({ block: "nearest" });
   }
 
-  static override styles = [listStyles, sidebarListStyles, uiSelectionStyles, css`
+  static override styles = [uiTranscriptStyles, listStyles, sidebarListStyles, uiSelectionStyles, css`
     /* listStyles owns :host, section and .list-body sizing; only overrides belong here. */
     /*
      * The theme's uiDialogStyles sets :host to a fixed full-screen dialog, so a
@@ -822,7 +838,7 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
     .folder-icon { display: var(--session-tree-folder-icon, none); flex: 0 0 auto; width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 1.7; stroke-linecap: round; stroke-linejoin: round; }
     .folder-name { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
     .folder-count { flex: 0 0 auto; color: var(--pi-muted); font-size: 11px; font-weight: 400; }
-    .disclosure { width: 10px; flex: 0 0 auto; color: var(--pi-muted); }
+    .disclosure { display: inline-flex; align-items: center; justify-content: center; flex: 0 0 auto; color: var(--pi-muted); }
     .ungrouped-row, .archived-row { border-top: 1px solid var(--pi-border); }
     .tree-filter { display: inline-flex; align-items: center; gap: 4px; padding: 2px 6px; color: var(--pi-muted); font-size: 12px; white-space: nowrap; cursor: pointer; }
     .tree-filter span { font-weight: 400; text-transform: none; }
@@ -839,14 +855,18 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
     .action-name-line { min-width: 0; display: flex; align-items: flex-start; gap: 6px; }
     .action-name-line .action-name { flex: 1 1 auto; min-width: 0; }
     .session-secondary { display: flex; align-items: baseline; gap: 5px; min-width: 0; margin-top: 3px; }
-    .session-meta, .session-label-separator { flex: 0 0 auto; }
+    .session-meta, .session-label-separator, .session-subsessions { flex: 0 0 auto; }
+    .session-subsessions { color: var(--pi-muted); }
     .session-labels { min-width: 0; display: inline-flex; align-items: baseline; gap: 5px; max-width: 100%; overflow: hidden; white-space: nowrap; }
     .session-label-item, .session-label-render { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
     a.session-label-item { color: var(--pi-accent); text-decoration: none; }
     .row-marker { margin-inline-end: 5px; color: var(--pi-muted); }
     .pin-mark { margin-inline-end: 5px; color: var(--pi-accent); }
     .orphan-marker { opacity: .65; }
-    .subsession-toggle { display: block; width: 100%; text-align: start; padding: 2px 8px 2px calc(var(--session-tree-session-gutter, 24px) + var(--depth, 0) * var(--session-tree-indent, 12px)); border: 0; background: none; color: var(--pi-accent); font-size: 11px; cursor: pointer; }
+    /* The subsession disclosure is a session-row control, not a folder chevron. */
+    .session-disclosure { flex: 0 0 auto; display: inline-flex; align-items: center; justify-content: center; width: 18px; height: 18px; margin-top: -1px; padding: 0; border: 0; border-radius: 3px; background: none; color: var(--pi-accent); line-height: 1; cursor: pointer; }
+    .session-disclosure:hover { background: var(--pi-surface-hover, rgba(127, 127, 127, .16)); }
+    .session-disclosure:focus-visible { outline: 2px solid var(--pi-accent); outline-offset: 1px; }
     .tree-starting, .tree-error { padding: 6px 10px; color: var(--pi-muted); font-size: 12px; }
     .tree-error { color: var(--pi-danger, #c0392b); }
     .list-status { padding: 8px 10px; color: var(--pi-muted); }

@@ -16,8 +16,10 @@ export interface SessionNode {
   /** None for Ungrouped and for the archived section. */
   folderId: string | null;
   children: SessionNode[];
-  /** Parent path is recorded but its session is not in this folder. */
+  /** Parent path is recorded but no visible session answers to it. */
   hasMissingParent: boolean;
+  /** The parent is visible, but rendered in another folder or group because this session has its own placement. */
+  parentElsewhere: boolean;
 }
 
 export interface FolderNode {
@@ -63,20 +65,17 @@ export function buildSessionTree(input: SessionTreeInput): SessionTreeModel {
   const visible = input.sessions.filter((session) => sessionMatchesFilter(session, input));
   const active = visible.filter((session) => session.archived !== true);
   const archived = visible.filter((session) => session.archived === true);
-  const folderIds = new Set(input.folders.map((folder) => folder.id));
-  const placedIn = (session: NavigationTreeSession): string | null => {
-    const folderId = input.placements[session.id]?.[0];
-    return folderId !== undefined && folderIds.has(folderId) ? folderId : null;
-  };
+  const folderFor = resolveSessionFolders(input);
+  const visiblePaths = new Set(visible.filter((session) => session.path !== "").map((session) => normalizeSessionPath(session.path)));
 
   const sessionsByFolder = new Map<string | null, NavigationTreeSession[]>();
   for (const session of active) {
-    const folderId = placedIn(session);
+    const folderId = folderFor.get(session.id) ?? null;
     sessionsByFolder.set(folderId, [...(sessionsByFolder.get(folderId) ?? []), session]);
   }
 
   const sessionNodes = (sessions: readonly NavigationTreeSession[], folderId: string | null, baseDepth: number): SessionNode[] =>
-    nestSessions(sessions, folderId, input.pinnedSessionIds, baseDepth);
+    nestSessions(sessions, folderId, input.pinnedSessionIds, baseDepth, visiblePaths);
 
   const childrenOf = (parentId: string | null): SessionFolder[] =>
     sortFolders(input.folders.filter((folder) => folder.parentId === parentId));
@@ -97,6 +96,40 @@ export function buildSessionTree(input: SessionTreeInput): SessionTreeModel {
   };
 }
 
+/**
+ * The folder each visible session is rendered in. An explicit placement wins;
+ * a session with none follows its nearest visible ancestor, so a spawned child
+ * is shown with its parent instead of stranded in Ungrouped. Resolving through
+ * the ancestor chain also means moving a parent takes its unplaced children
+ * along without writing a placement for each one.
+ */
+export function resolveSessionFolders(
+  input: Pick<SessionTreeInput, "sessions" | "folders" | "placements" | "filter" | "currentProjectId" | "currentWorkspaceId">,
+): Map<string, string | null> {
+  const visible = input.sessions.filter((session) => sessionMatchesFilter(session, input));
+  const folderIds = new Set(input.folders.map((folder) => folder.id));
+  const placedIn = (session: NavigationTreeSession): string | null => {
+    const folderId = input.placements[session.id]?.[0];
+    return folderId !== undefined && folderIds.has(folderId) ? folderId : null;
+  };
+  const byPath = new Map(visible.flatMap((session) => session.path === "" ? [] : [[normalizeSessionPath(session.path), session] as const]));
+  const resolved = new Map<string, string | null>();
+  const resolve = (session: NavigationTreeSession, ancestors: ReadonlySet<string>): string | null => {
+    const known = resolved.get(session.id);
+    if (known !== undefined) return known;
+    const own = placedIn(session);
+    let folderId = own;
+    if (own === null && session.parentSessionPath !== undefined && !ancestors.has(session.id)) {
+      const parent = byPath.get(normalizeSessionPath(session.parentSessionPath));
+      if (parent !== undefined) folderId = resolve(parent, new Set(ancestors).add(session.id));
+    }
+    resolved.set(session.id, folderId);
+    return folderId;
+  };
+  for (const session of visible) resolve(session, new Set());
+  return resolved;
+}
+
 export function sessionMatchesFilter(session: NavigationTreeSession, input: Pick<SessionTreeInput, "filter" | "currentProjectId" | "currentWorkspaceId">): boolean {
   if (input.filter === "all") return true;
   if (input.currentProjectId === undefined) return session.projectId === undefined;
@@ -109,8 +142,10 @@ export function nestSessions(
   folderId: string | null,
   pinnedSessionIds: readonly string[] = [],
   baseDepth = 0,
+  knownPaths?: ReadonlySet<string>,
 ): SessionNode[] {
   const byPath = new Map(sessions.flatMap((session) => session.path === "" ? [] : [[normalizeSessionPath(session.path), session] as const]));
+  const visiblePaths = knownPaths ?? new Set(byPath.keys());
   const childrenByParent = new Map<string, NavigationTreeSession[]>();
   const roots: NavigationTreeSession[] = [];
   for (const session of sessions) {
@@ -130,7 +165,8 @@ export function nestSessions(
       depth,
       sessionDepth,
       folderId,
-      hasMissingParent: session.parentSessionPath !== undefined && !byPath.has(normalizeSessionPath(session.parentSessionPath)),
+      hasMissingParent: session.parentSessionPath !== undefined && !visiblePaths.has(normalizeSessionPath(session.parentSessionPath)),
+      parentElsewhere: session.parentSessionPath !== undefined && visiblePaths.has(normalizeSessionPath(session.parentSessionPath)) && !byPath.has(normalizeSessionPath(session.parentSessionPath)),
       children: nodes(childrenByParent.get(session.id) ?? [], depth + 1, sessionDepth + 1),
     }));
   return nodes(roots.sort((left, right) => {

@@ -1,6 +1,6 @@
 import { AppNavigationPanel } from "../../src/client/src/components/appShell/AppNavigationPanel";
 import { pluginStyles } from "../../src/client/src/plugins/styles";
-import type { NavigationTreeSnapshot } from "../../src/shared/navigationTree";
+import type { NavigationTreeSession, NavigationTreeSnapshot } from "../../src/shared/navigationTree";
 import type { Machine } from "../../src/client/src/api";
 import type { WorkspaceLabelItem } from "../../src/client/src/plugins/types";
 
@@ -31,7 +31,7 @@ const firstWorkspace = panel.workspaces[0];
 if (firstWorkspace === undefined) throw new Error("Missing workspace fixture");
 panel.selectedWorkspace = firstWorkspace;
 panel.workspaceLabelItems = (workspace): WorkspaceLabelItem[] => [{ type: "text", text: `branch: ${workspace.label}` }];
-const sessions = Array.from({ length: 41 }, (_, index) => ({
+const sessions: NavigationTreeSession[] = Array.from({ length: 41 }, (_, index) => ({
   id: `s${String(index)}`,
   path: `/sessions/s${String(index)}.jsonl`,
   cwd: "/data/home/src/pi-web",
@@ -42,13 +42,20 @@ const sessions = Array.from({ length: 41 }, (_, index) => ({
   projectId: project.id,
   workspaceId: "w1",
 }));
+// A parent with two spawned children that have no folder placement of their
+// own: the tree shows them under the parent, in the parent's folder.
+sessions.push(
+  { id: "parent", path: "/sessions/parent.jsonl", cwd: "/data/home/src/pi-web", created: "2026-11-01T00:00:00Z", modified: "2026-11-05T00:00:00Z", messageCount: 42, firstMessage: "Parent session", projectId: project.id, workspaceId: "w1" },
+  { id: "child-a", path: "/sessions/child-a.jsonl", cwd: "/data/home/src/pi-web", created: "2026-11-02T00:00:00Z", modified: "2026-11-03T00:00:00Z", messageCount: 12, firstMessage: "Child A", parentSessionPath: "/sessions/parent.jsonl", projectId: project.id, workspaceId: "w1" },
+  { id: "child-b", path: "/sessions/child-b.jsonl", cwd: "/data/home/src/pi-web", created: "2026-11-02T00:00:00Z", modified: "2026-11-04T00:00:00Z", messageCount: 18, firstMessage: "Child B", parentSessionPath: "/sessions/parent.jsonl", projectId: project.id, workspaceId: "w1" },
+);
 const tree: NavigationTreeSnapshot = {
   revision: 1,
   folders: [
     { id: "f1", parentId: null, name: "House patches" },
     { id: "f2", parentId: "f1", name: "test subfolder" },
   ],
-  placements: { s0: ["f1"], s1: ["f1"], s2: ["f1"], s3: ["f2"] },
+  placements: { s0: ["f1"], s1: ["f1"], s2: ["f1"], s3: ["f2"], parent: ["f1"] },
   sessionIds: [],
   sessions,
 };

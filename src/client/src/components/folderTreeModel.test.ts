@@ -35,10 +35,61 @@ describe("session folder tree model", () => {
     expect(node?.children[0]?.depth).toBe(1);
   });
 
+  it("shows an unplaced child with its parent's folder instead of Ungrouped", () => {
+    const parent = session("parent", "2026-11-01T00:00:00Z");
+    const child = session("child", "2026-11-02T00:00:00Z", { parentSessionPath: parent.path, agentSubsession: true });
+    const model = buildSessionTree({ sessions: [parent, child], folders: [folder("f1", null)], placements: { parent: ["f1"] }, pinnedSessionIds: [], filter: "all" });
+    expect(model.ungrouped).toEqual([]);
+    const nodes = flattenSessionNodes(model.folders);
+    expect(nodes.map((node) => [node.session.id, node.depth, node.hasMissingParent, node.parentElsewhere])).toEqual([
+      ["parent", 1, false, false],
+      ["child", 2, false, false],
+    ]);
+    expect(model.folders[0]?.sessionCount).toBe(2);
+  });
+
+  it("follows an ancestor chain, so a grandchild reaches a placed grandparent", () => {
+    const grandparent = session("grandparent", "2026-11-01T00:00:00Z");
+    const parent = session("parent", "2026-11-02T00:00:00Z", { parentSessionPath: grandparent.path });
+    const child = session("child", "2026-11-03T00:00:00Z", { parentSessionPath: parent.path });
+    const model = buildSessionTree({ sessions: [grandparent, parent, child], folders: [folder("f1", null)], placements: { grandparent: ["f1"] }, pinnedSessionIds: [], filter: "all" });
+    expect(flattenSessionNodes(model.folders).map((node) => [node.session.id, node.depth])).toEqual([
+      ["grandparent", 1], ["parent", 2], ["child", 3],
+    ]);
+  });
+
+  it("keeps an explicitly placed child in its own folder and marks the parent elsewhere", () => {
+    const parent = session("parent", "2026-11-01T00:00:00Z");
+    const child = session("child", "2026-11-02T00:00:00Z", { parentSessionPath: parent.path });
+    const model = buildSessionTree({
+      sessions: [parent, child],
+      folders: [folder("f1", null), folder("f2", null)],
+      placements: { parent: ["f1"], child: ["f2"] },
+      pinnedSessionIds: [],
+      filter: "all",
+    });
+    const byFolder = new Map(model.folders.map((node) => [node.folder.id, node]));
+    expect(byFolder.get("f1")?.children.map((node) => node.kind === "session" ? node.session.id : node.folder.id)).toEqual(["parent"]);
+    const elsewhere = byFolder.get("f2")?.children[0];
+    expect(elsewhere?.kind === "session" ? [elsewhere.session.id, elsewhere.hasMissingParent, elsewhere.parentElsewhere] : undefined).toEqual(["child", false, true]);
+    expect(model.ungrouped).toEqual([]);
+  });
+
+  it("leaves a child ungrouped when its parent is outside the active filter", () => {
+    const parent = session("parent", "2026-11-01T00:00:00Z", { projectId: "p1", workspaceId: "w1" });
+    const child = session("child", "2026-11-02T00:00:00Z", { parentSessionPath: parent.path, projectId: "p1", workspaceId: "w2" });
+    const model = buildSessionTree({
+      sessions: [parent, child], folders: [folder("f1", null)], placements: { parent: ["f1"] },
+      pinnedSessionIds: [], filter: "current", currentProjectId: "p1", currentWorkspaceId: "w2",
+    });
+    expect(model.ungrouped.map((node) => [node.session.id, node.parentElsewhere])).toEqual([["child", false]]);
+  });
+
   it("marks a child whose parent is not in this folder", () => {
     const child = session("child", "2026-11-02T00:00:00Z", { parentSessionPath: "/sessions/elsewhere.jsonl" });
     const [node] = nestSessions([child], "f1");
     expect(node?.hasMissingParent).toBe(true);
+    expect(node?.parentElsewhere).toBe(false);
   });
 
   it("groups ungrouped sessions separately and keeps archived sessions out of the active count", () => {
