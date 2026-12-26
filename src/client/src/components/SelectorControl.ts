@@ -34,8 +34,6 @@ export class SelectorControl extends LitElement {
   @property({ attribute: false }) options: readonly SelectorOption[] = [];
   @property({ attribute: false }) selectedId: string | undefined;
   @property({ type: Boolean }) loading = false;
-  /** Optional trailing control beside the trigger, e.g. a create or settings action. */
-  @property({ attribute: false }) action?: TemplateResult;
   @property({ attribute: false }) onChoose?: (id: string) => void;
   @property({ attribute: false }) onFocusPreviousSection?: () => void | Promise<void>;
   @property({ attribute: false }) onFocusNextSection?: () => void | Promise<void>;
@@ -147,59 +145,63 @@ export class SelectorControl extends LitElement {
       <section class="selector" data-ui-context="selector" part="selector" aria-busy=${String(this.loading)}>
         <span class="selector-label">${this.label}</span>
         <div class="selector-frame">
-          <button
-            type="button"
-            class="selector-trigger"
-            role="combobox"
-            aria-haspopup="listbox"
-            aria-expanded=${String(this.open)}
-            aria-controls="selector-listbox"
-            aria-activedescendant=${this.open && this.activeIndex >= 0 ? `selector-option-${String(this.activeIndex)}` : nothing}
-            aria-label=${this.accessibleName}
-            ?disabled=${this.disabled}
-            @click=${() => { this.toggle(); }}
-            @keydown=${(event: KeyboardEvent) => { this.handleKeydown(event); }}
-          >
-            <span class="selector-value">
-              <span class="selector-primary" part="value">${primary}</span>
-              ${secondary === undefined || secondary === "" ? null : html`<span class="selector-separator" aria-hidden="true">·</span><small class="selector-detail" part="detail">${secondary}</small>`}
-            </span>
-            <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"></path></svg>
-          </button>
-          ${this.action ?? nothing}
-          ${this.open ? html`
-            <div class="selector-menu" id="selector-listbox" role="listbox" aria-label=${this.accessibleName}>
-              ${this.options.map((option, index) => html`
-                <div
-                  class=${`selector-option ${index === this.activeIndex ? "active" : ""}`}
-                  id=${`selector-option-${String(index)}`}
-                  data-option-id=${option.id}
-                  role="option"
-                  aria-selected=${String(option.id === this.selectedId)}
-                  @click=${() => { this.choose(index); }}
-                  @pointermove=${() => { this.activeIndex = index; }}
-                >
-                  <span class="selector-primary">${option.label}</span>
-                  ${option.detail === undefined || option.detail === "" ? null : html`<span class="selector-separator" aria-hidden="true">·</span><small class="selector-detail">${option.detail}</small>`}
-                </div>
-              `)}
-            </div>
-          ` : null}
+          <div class="selector-trigger-wrap">
+            <button
+              type="button"
+              class="selector-trigger"
+              role="combobox"
+              aria-haspopup="listbox"
+              aria-expanded=${String(this.open)}
+              aria-controls="selector-listbox"
+              aria-activedescendant=${this.open && this.activeIndex >= 0 ? `selector-option-${String(this.activeIndex)}` : nothing}
+              aria-label=${this.accessibleName}
+              ?disabled=${this.disabled}
+              @click=${() => { this.toggle(); }}
+              @keydown=${(event: KeyboardEvent) => { this.handleKeydown(event); }}
+            >
+              <span class="selector-value">
+                <span class="selector-primary" part="value">${primary}</span>
+                ${secondary === undefined || secondary === "" ? null : html`<span class="selector-separator" aria-hidden="true">·</span><small class="selector-detail" part="detail">${secondary}</small>`}
+              </span>
+              <svg class="chevron" viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m6 9 6 6 6-6"></path></svg>
+            </button>
+            ${this.open ? html`
+              <div class="selector-menu" id="selector-listbox" role="listbox" aria-label=${this.accessibleName}>
+                ${this.options.map((option, index) => html`
+                  <div
+                    class=${`selector-option ${index === this.activeIndex ? "active" : ""}`}
+                    id=${`selector-option-${String(index)}`}
+                    data-option-id=${option.id}
+                    role="option"
+                    aria-selected=${String(option.id === this.selectedId)}
+                    @click=${() => { this.choose(index); }}
+                    @pointermove=${() => { this.activeIndex = index; }}
+                  >
+                    <span class="selector-primary">${option.label}</span>
+                    ${option.detail === undefined || option.detail === "" ? null : html`<span class="selector-separator" aria-hidden="true">·</span><small class="selector-detail">${option.detail}</small>`}
+                  </div>
+                `)}
+              </div>
+            ` : null}
+          </div>
+          <slot name="actions"></slot>
         </div>
       </section>
     `;
   }
 
   static override styles = [css`
-    :host { display: block; }
-    .selector { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; padding: 6px 10px; border-bottom: 1px solid var(--pi-border-muted); }
+    :host { display: block; --selector-inline-padding: 10px; }
+    .selector { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; padding-block: 6px; padding-inline: var(--selector-inline-padding); border-bottom: 1px solid var(--pi-border-muted); }
+    /* With a trailing action the control hands its end inset to that column, so the
+       widget box meets the button column exactly as a list row's content does. */
+    :host([has-actions]) .selector { padding-inline-end: 0; }
     .selector-label { color: var(--pi-muted); font-size: 11px; text-transform: uppercase; letter-spacing: .04em; }
-    .selector-frame { position: relative; display: flex; align-items: center; gap: 4px; min-width: 0; }
-    .selector-frame > .selector-trigger { flex: 1 1 auto; }
-    .frame-action { flex: 0 0 auto; box-sizing: border-box; display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 26px; padding: 0; border: 1px solid var(--pi-border); border-radius: 4px; background: var(--pi-bg); color: var(--pi-muted); font: inherit; line-height: 1; cursor: pointer; }
-    .frame-action:hover { background: var(--pi-surface-hover); color: var(--pi-text); }
-    .frame-action:focus-visible { outline: 2px solid var(--pi-accent); outline-offset: 1px; }
-    .selector-trigger { box-sizing: border-box; display: flex; align-items: center; gap: 8px; min-width: 0; width: 100%; padding: 4px 6px; border: 1px solid var(--pi-border); border-radius: 4px; background: var(--pi-bg); color: var(--pi-text); font: inherit; text-align: start; cursor: pointer; }
+    .selector-frame { display: flex; align-items: stretch; min-width: 0; }
+    /* The listbox is absolutely positioned against this wrapper, so it stays under
+       the widget however much room the action column takes. */
+    .selector-trigger-wrap { position: relative; display: flex; flex: 1 1 auto; min-width: 0; }
+    .selector-trigger { box-sizing: border-box; display: flex; align-items: center; gap: 8px; min-width: 0; flex: 1 1 auto; width: 100%; padding: 4px 6px; border: 1px solid var(--pi-border); border-radius: 4px; background: var(--pi-bg); color: var(--pi-text); font: inherit; text-align: start; cursor: pointer; }
     .selector-trigger:disabled { cursor: default; opacity: .7; }
     .selector-trigger:focus-visible { outline: 2px solid var(--pi-accent); outline-offset: 1px; }
     .selector-value { flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; gap: 6px; overflow: hidden; }
