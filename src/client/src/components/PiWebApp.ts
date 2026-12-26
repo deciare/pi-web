@@ -57,6 +57,8 @@ import { RealtimeSocket, type BrowserRealtimeEvent } from "../sessionSocket";
 import { serverNoticeMessage } from "../serverNoticeMessages";
 import { ServerNoticesController, visibleServerNotices } from "../serverNotices";
 import type { NotificationGroup, NotificationItem } from "../notificationArea";
+import { BrowserNotifier, browserNotificationMessages } from "../browserNotifications";
+import { anyPopupEnabled } from "../notificationPreferences";
 import { sessionNotificationGroup as adaptSessionNotifications } from "../notificationAdapters";
 import type { ApplicationPanelContext, MaintenanceTerminal, PluginNavigationPatchDestination, PluginNavigationOptions, PiWebPluginRegistration, PluginMachine, PluginPromptEditor, QualifiedContributionId, QualifiedThemeContribution, PluginRuntimeContext, SessionLabelContext, SessionLabelItem, WorkspaceFilesCapabilityV1, WorkspaceHost, WorkspaceInvalidation, WorkspaceLabelContext, WorkspaceLabelItem, WorkspacePanelContext, WorkspacePanelNavigationV1, WorkspacePanelTerminal, WorkspacePluginBinding, WorkspaceTerminalCommandInput } from "../plugins/types";
 import { applyPiWebTheme, clearPiWebTheme, clearStoredThemePreference, configureThemePolicy, effectiveThemePreference, getThemePolicy, readStoredThemePreference, resolveThemePreference, writeStoredThemePreference, type ThemePreference, type ThemePreferenceResolution } from "../theme";
@@ -309,6 +311,22 @@ export class PiWebApp extends LitElement {
     { onBackgroundError: (message, error) => { console.warn(message, error); } },
   );
   private readonly sessionWorkTransitions = new SessionWorkTransitions();
+  private notificationPromptDismissed = false;
+  private readonly browserNotifier = new BrowserNotifier({
+    isSessionSelected: (machineId, sessionId) => selectedMachineId(this.state) === machineId && this.state.selectedSession?.id === sessionId,
+    isSessionSeen: (machineId, sessionId) => {
+      const session = this.state.selectedSession;
+      return session !== undefined && selectedMachineId(this.state) === machineId && session.id === sessionId
+        && this.isSessionSeen(machineId, session);
+    },
+    sessionLabel: (machineId, sessionId) => {
+      const state = this.state;
+      const session = state.sessions.find((candidate) => candidate.id === sessionId)
+        ?? (selectedMachineId(state) === machineId && state.selectedSession?.id === sessionId ? state.selectedSession : undefined);
+      return session?.name;
+    },
+    onStateChange: () => { this.requestUpdate(); },
+  });
   private readonly sessions = new SessionController(
     () => this.state,
     (patch) => { this.setState(patch); },
@@ -892,6 +910,7 @@ export class PiWebApp extends LitElement {
     this.navigationOrderConnected = true;
     this.syncNavigationOrder();
     this.unreadConnected = true;
+    this.browserNotifier.start();
     window.addEventListener("popstate", this.onPopState);
     this.browserResume.connect();
     window.addEventListener("keydown", this.onKeyDown, GLOBAL_SHORTCUT_LISTENER_OPTIONS);
@@ -944,6 +963,8 @@ export class PiWebApp extends LitElement {
     this.auth.dispose();
     this.sessions.dispose();
     this.sessionWorkTransitions.clear();
+    this.browserNotifier.dispose();
+    this.notificationPromptDismissed = false;
     this.notifications.dispose();
     this.serverNotices.retainMachines(new Set<string>());
     this.realtime.close();
@@ -2345,14 +2366,19 @@ export class PiWebApp extends LitElement {
   private handleMachineActivityEvent(machineId: string, event: BrowserRealtimeEvent): void {
     if (event.type === "session-pins.changed") {
       void this.navigationOrder.load({ kind: "sessionPins", machineId, projectId: event.projectId, workspaceId: event.workspaceId }).catch(() => undefined);
-    } else if (event.type === "sessions.unread") this.sessionUnread.applyEvent(machineId, event);
-    else if (event.type === "machine.status") this.machineStatus.apply(machineId, event.status);
+    } else if (event.type === "sessions.unread") {
+      this.sessionUnread.applyEvent(machineId, event);
+      this.browserNotifier.observeUnread(machineId, event);
+    } else if (event.type === "machine.status") this.machineStatus.apply(machineId, event.status);
   }
 
   private handleRealtimeEvent(machineId: string, event: BrowserRealtimeEvent): void {
     if (event.type === "navigation.changed") { void this.loadNavigationTree(); return; }
     if (event.type === "session-pins.changed") this.handleMachineActivityEvent(machineId, event);
-    else if (event.type === "sessions.unread") this.sessionUnread.applyEvent(machineId, event);
+    else if (event.type === "sessions.unread") {
+      this.sessionUnread.applyEvent(machineId, event);
+      this.browserNotifier.observeUnread(machineId, event);
+    }
     else if (event.type === "notices.updated") this.serverNotices.applyEvent(machineId, event);
     else if (event.type === "machine.status") this.machineStatus.apply(machineId, event.status);
     else if (event.type === "workspaces.changed") {
@@ -2365,6 +2391,7 @@ export class PiWebApp extends LitElement {
         const idleSessionId = this.sessionWorkTransitions.observe(machineId, event);
         if (idleSessionId !== undefined) this.invalidateFilesForSessionActivity(machineId, idleSessionId);
       }
+      if (event.type === "status.update") this.browserNotifier.observeStatus(machineId, event.status);
       // New and renamed sessions change the tree's structure, not its liveness.
       if (event.type === "session.name") this.applyTransientSessionName(event.sessionId, event.name);
       if (event.type === "session.created" || event.type === "session.name") void this.loadNavigationTree();
@@ -5453,9 +5480,31 @@ export class PiWebApp extends LitElement {
     });
   }
 
+  private notificationPermissionGroup(): NotificationGroup | undefined {
+    if (this.notificationPromptDismissed) return undefined;
+    if (!anyPopupEnabled(this.browserNotifier.preferences())) return undefined;
+    const permission = this.browserNotifier.permission();
+    if (permission !== "default" && permission !== "denied") return undefined;
+    const item: NotificationItem = {
+      id: JSON.stringify(["browser", "notification-permission", permission]),
+      source: "browser",
+      severity: permission === "denied" ? "warning" : "info",
+      message: permission === "denied"
+        ? browserNotificationMessages.t("permissionDenied")
+        : browserNotificationMessages.t("permissionPrompt"),
+      ...(permission === "default" ? {
+        actionLabel: browserNotificationMessages.t("permissionAllow"),
+        retry: () => { void this.browserNotifier.requestPermissionFromGesture(); },
+      } : {}),
+      dismiss: () => { this.notificationPromptDismissed = true; this.requestUpdate(); },
+    };
+    return { id: "browser-notification-permission", items: [item] };
+  }
+
   private renderNotificationArea(state: AppState) {
     const session = this.sessionNotificationGroup(state);
-    const groups = [this.browserNotificationGroup(state), this.serverNotificationGroup(state), ...(session === undefined ? [] : [session])];
+    const permission = this.notificationPermissionGroup();
+    const groups = [this.browserNotificationGroup(state), ...(permission === undefined ? [] : [permission]), this.serverNotificationGroup(state), ...(session === undefined ? [] : [session])];
     const copy = this.navigationCopy.feedback;
     if (copy !== undefined) {
       const dismiss = () => { this.navigationCopy.dismiss(copy); };

@@ -196,7 +196,7 @@ export class NotificationArea extends LitElement {
         <p class="notification-message" dir="auto">${renderNotificationMessage(item.message, item.truncated === true)}</p>
         ${truncatedLabel === undefined ? null : html`<p class="notification-truncated">${truncatedLabel}</p>`}
         ${item.retry === undefined ? null : html`<div><button type="button" class="ui-button ui-button--compact notification-retry" ?disabled=${pending}
-          @click=${() => { this.retry(item); }}>${actionMessages.t("retry")}</button></div>`}
+          @click=${() => { this.retry(item); }}>${item.actionLabel ?? actionMessages.t("retry")}</button></div>`}
         ${item.dismiss === undefined ? null : html`<button type="button" class="ui-button ui-button--compact ui-button--icon notification-row-dismiss"
           aria-label=${notificationDismissLabel(item)} title=${messages.t("dismissTitle")} ?disabled=${pending}
           @click=${() => { this.dismiss(item); }}>
