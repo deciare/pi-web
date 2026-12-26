@@ -12,7 +12,7 @@ import { chatToolOutputLabel, chatMessageGroupClassName, chatMessageGroupLabel, 
 import { interventionRequestText } from "../chatInterventions";
 import { chatMessageHasHeader, summarizeChatGroup, type ChatDisplayGroup, type ChatGroup } from "../chatGroups";
 import type { ChatBehaviors } from "../chatBehaviors";
-import type { ResolvedChatDisplayConfig } from "../../../shared/chatDisplay";
+import type { ChatMessageTimes, ResolvedChatDisplayConfig } from "../../../shared/chatDisplay";
 import type { AskUserSubmission, SessionRef } from "../api";
 import type { QuestionActionsCallback } from "./questionActions";
 import type { AskUserOutcome } from "../../../shared/apiTypes";
@@ -56,6 +56,16 @@ export interface TranscriptRenderContext {
     toggle: (key: string, event: Event, defaultOpen: boolean) => void;
   };
   metadataLabel: (message: ChatLine) => string;
+  /** Gateway-wide message-time choice; `off` leaves the row behind the actions menu only. */
+  messageTimes: ChatMessageTimes;
+  /** Short form of a message's time, for the always-visible line. */
+  messageTime: (message: ChatLine) => string | undefined;
+  /** Whether a click has revealed this message's time line, while the setting is `onClick`. */
+  isMessageTimeRevealed: (index: number) => boolean;
+  /** Reveals or hides a message's time line from a click anywhere in it; a no-op unless enabled. */
+  onMessageClick: (event: MouseEvent) => void;
+  /** Remembers where a press began, so a drag is not mistaken for a click. */
+  onMessagePress: (event: PointerEvent) => void;
   actions: ChatMessageActionController;
   openQuestionId: () => string | undefined;
   questionOutcomes: ReadonlyMap<string, AskUserOutcome[]>;
@@ -74,11 +84,14 @@ export function renderMessage(context: TranscriptRenderContext, message: ChatLin
     const requestClass = message.parts.every((part) => part.type === "askUserQuestion") ? " ask-user-request-shell" : "";
     const conversationClass = hasHeader && (message.role === "user" || message.role === "assistant") ? " conversation-message conversation-layout chat-message" : "";
     const body = html`${message.parts.map((part, partIndex) => renderPart(context, part, message, index, partIndex))}`;
+    const time = renderMessageTime(context, message, index);
     return html`
-      <article class=${`${hasHeader ? `msg ${message.role}${conversationClass}${requestClass}` : shellClass} ui-transcript-surface`} data-speaker=${conversationClass !== "" ? message.role : nothing} data-index=${index} data-scroll-anchor-id=${context.anchors.message(index, message) ?? nothing}>
+      <article class=${`${hasHeader ? `msg ${message.role}${conversationClass}${requestClass}` : shellClass} ui-transcript-surface`} data-speaker=${conversationClass !== "" ? message.role : nothing} data-index=${index} data-scroll-anchor-id=${context.anchors.message(index, message) ?? nothing}
+        @pointerdown=${(event: PointerEvent) => { context.onMessagePress(event); }}
+        @click=${(event: MouseEvent) => { context.onMessageClick(event); }}>
         ${hasHeader ? renderFramedMessage(context, message, String(index), index, entryActionHeaders, body, {
           actionPlacement: conversationClass !== "" ? "corner" : "header", conversation: conversationClass !== "",
-        }) : body}
+        }, time) : html`${body}${time}`}
       </article>
     `;
   }
@@ -199,9 +212,10 @@ function renderGroupedParts(context: TranscriptRenderContext, message: ChatLine,
 }
 
 function renderFramedMessage(context: TranscriptRenderContext, message: ChatLine, key: string, index: number, entryActionHeaders: ReadonlySet<ChatLine>, body: TemplateResult | undefined,
-  options: { actionPlacement: "corner" | "header"; conversation?: boolean; label?: string }) {
+  options: { actionPlacement: "corner" | "header"; conversation?: boolean; label?: string }, time?: TemplateResult) {
   return renderMessageFrame({
     ...options,
+    ...(time === undefined || time === null ? {} : { time }),
     heading: options.label ?? renderMessageHeading(context, message),
     ...(body === undefined ? {} : { body }),
     actions: renderMessageMenu(context, message, key, index, entryActionHeaders),
@@ -232,6 +246,21 @@ function renderMessageMenu(context: TranscriptRenderContext, message: ChatLine, 
       </div>
     </pi-message-actions-menu>
   `;
+}
+
+/**
+ * The always-visible time, when the gateway asks for it.
+ *
+ * The visible text is short and the title carries the full stamp, so a reader who
+ * wants the model and thinking level too still has the actions menu, and a reader who
+ * only wants when it arrived never has to open anything.
+ */
+function renderMessageTime(context: TranscriptRenderContext, message: ChatLine, index: number) {
+  if (context.messageTimes === "off") return undefined;
+  if (context.messageTimes === "onClick" && !context.isMessageTimeRevealed(index)) return undefined;
+  const time = context.messageTime(message);
+  if (time === undefined) return undefined;
+  return html`<div class="msg-time chat-message-time" title=${context.metadataLabel(message)}>${time}</div>`;
 }
 
 function renderTranscriptMarkdown(context: TranscriptRenderContext, text: string, intentKey: string): TemplateResult {

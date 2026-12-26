@@ -96,6 +96,67 @@ function formatMessageTimestamp(timestamp: string): string | undefined {
   return localization.date(date, { dateStyle: "medium", timeStyle: "medium" });
 }
 
+/**
+ * The short time printed under a message when the gateway asks for always-visible times.
+ *
+ * Time alone is enough for today's messages; an older one carries its date too, because
+ * `4:31 PM` on a message from last week would be a lie of omission.
+ */
+export function chatMessageTimeLabel(message: ChatLine, now: Date = new Date()): string | undefined {
+  const timestamp = message.meta?.timestamp;
+  if (timestamp === undefined) return undefined;
+  const date = new Date(timestamp);
+  if (!Number.isFinite(date.getTime())) return undefined;
+  const sameDay = date.getFullYear() === now.getFullYear()
+    && date.getMonth() === now.getMonth()
+    && date.getDate() === now.getDate();
+  return sameDay
+    ? localization.time(date, { timeStyle: "short" })
+    : localization.date(date, { dateStyle: "short", timeStyle: "short" });
+}
+
+/**
+ * Interactive elements inside a message that own their own click behaviour.
+ *
+ * Clicking any of these must never be read as "show me this message's time": the
+ * reader asked for the link, the disclosure, or the image, and hijacking that into a
+ * metadata toggle is the kind of thing that makes a transcript feel haunted.
+ */
+const CLICK_TOGGLE_EXCLUSIONS = [
+  "a", "button", "summary", "input", "textarea", "select", "option", "label",
+  "[contenteditable]", "[contenteditable='']", "[contenteditable='true']",
+].join(", ");
+
+/**
+ * Custom elements whose controls live inside their own shadow root.
+ *
+ * A click on one of these is retargeted to the host before it reaches the transcript,
+ * so `closest()` cannot see the button that was actually pressed: the host itself has
+ * to be excluded. `pi-message-actions-menu` was the first one that bit — clicking its
+ * ⋯ opened the menu and revealed the message's time at the same time — and
+ * `ask-user-card` has the same shape: every control it renders, from an option to
+ * Send, sits in the card's own shadow root.
+ */
+const CLICK_TOGGLE_HOSTS = new Set(["pi-message-actions-menu", "ask-user-card", "pi-web-transcript-image", "pi-web-transcript-renderer"]);
+
+/**
+ * Whether a click landed on something that already owns the gesture.
+ *
+ * The composed path is used rather than `event.target` so that a control inside a
+ * nested shadow root is caught whichever way it was retargeted on the way up.
+ */
+function isInteractiveClick(event: MouseEvent): boolean {
+  for (const node of event.composedPath()) {
+    if (!(node instanceof Element)) continue;
+    if (CLICK_TOGGLE_HOSTS.has(node.localName)) return true;
+    if (node.matches(CLICK_TOGGLE_EXCLUSIONS)) return true;
+  }
+  return false;
+}
+
+/** Movement, in device pixels, past which a click was a drag. */
+const DRAG_TOLERANCE = 8;
+
 function chatMessageModelLabel(message: ChatLine): string | undefined {
   const model = message.meta?.model;
   if (model === undefined) return undefined;
@@ -111,6 +172,7 @@ export class ChatView extends LitElement {
     stylesheetIntegrationCapability.createController(this);
     new LocalizationController(this, localization, () => {
       this.messageMetaCache = new WeakMap();
+      this.messageTimeCache = new WeakMap();
       this.messageActionController.localizationChanged();
       this.navigationLocalizationChanged = true;
     });
@@ -212,6 +274,11 @@ export class ChatView extends LitElement {
   private groupedMessagesCache: ChatGroup[] = [];
   private newestThinking: { groups: readonly ChatGroup[]; key: string | undefined } | undefined;
   private messageMetaCache = new WeakMap<ChatLine, string>();
+  private messageTimeCache = new WeakMap<ChatLine, string | undefined>();
+  /** The one message whose time line a click revealed while `messageTimes` is `onClick`. */
+  private revealedTimeKey: number | undefined;
+  /** Where a mouse press started, so a drag that ends on the message is not read as a click. */
+  private clickOrigin: { x: number; y: number } | undefined;
   private navigationLocalizationChanged = false;
   private imageSession: SessionRef | undefined;
   private touchY: number | undefined;
@@ -621,6 +688,11 @@ export class ChatView extends LitElement {
         toggle: (key, event, defaultOpen) => { this.onDisclosureToggle(key, event, defaultOpen); },
       },
       metadataLabel: (message) => this.messageMetaLabel(message),
+      messageTimes: this.chatDisplay.messageTimes,
+      messageTime: (message) => this.messageTimeLabel(message),
+      isMessageTimeRevealed: (index) => this.revealedTimeKey === index,
+      onMessagePress: (event) => { this.clickOrigin = event.pointerType === "mouse" ? { x: event.screenX, y: event.screenY } : undefined; },
+      onMessageClick: (event) => { this.toggleMessageTimeFromClick(event); },
       actions: this.messageActionController,
       openQuestionId: () => this.openQuestion()?.askId,
       questionOutcomes: this.questionOutcomes,
@@ -659,6 +731,42 @@ export class ChatView extends LitElement {
     const label = chatMessageMetadataLabel(message);
     this.messageMetaCache.set(message, label);
     return label;
+  }
+
+  private messageTimeLabel(message: ChatLine): string | undefined {
+    if (this.messageTimeCache.has(message)) return this.messageTimeCache.get(message);
+    const label = chatMessageTimeLabel(message);
+    this.messageTimeCache.set(message, label);
+    return label;
+  }
+
+  /**
+   * Reveals a message's send time from a click anywhere inside it.
+   *
+   * One time line at a time, so the transcript never fills with stamps from a
+   * misread gesture. The model and thinking level stay behind the actions menu
+   * (`⋯`), which is always there; this gesture is only the wider target for "when
+   * did this arrive". Everything this refuses — links, disclosures, form fields,
+   * editables, plugin renderers, images, drags, and text being selected — is a case
+   * where the reader's gesture already meant something else.
+   */
+  private toggleMessageTimeFromClick(event: MouseEvent): void {
+    if (this.chatDisplay.messageTimes !== "onClick") return;
+    const origin = this.clickOrigin;
+    this.clickOrigin = undefined;
+    if (event.defaultPrevented) return;
+    if (isInteractiveClick(event)) return;
+    if (origin !== undefined && Math.hypot(event.screenX - origin.x, event.screenY - origin.y) > DRAG_TOLERANCE) return;
+    const selection = this.ownerDocument.getSelection();
+    if (selection !== null && !selection.isCollapsed) return;
+    const article = event.currentTarget;
+    if (!(article instanceof HTMLElement)) return;
+    const index = article.dataset["index"];
+    if (index === undefined) return;
+    const messageIndex = Number(index);
+    if (!Number.isInteger(messageIndex)) return;
+    this.revealedTimeKey = this.revealedTimeKey === messageIndex ? undefined : messageIndex;
+    this.requestUpdate();
   }
 
   private transcriptSession(): SessionRef {

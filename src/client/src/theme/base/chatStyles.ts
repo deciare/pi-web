@@ -89,6 +89,7 @@ export const chatStyles = css`
   .label { display: block; color: var(--pi-muted); font-size: 12px; font-weight: 400; }
   .msg-header .label { min-width: 0; margin: 0; overflow-wrap: anywhere; }
   .msg-actions-strip .ui-button:hover:not(:disabled) { background: color-mix(in srgb, var(--pi-text) 8%, transparent); color: var(--pi-text); }
+  .msg-time { clear: both; padding: 4px 12px 0; color: var(--pi-muted); font: 12px/18px var(--pi-font, system-ui, sans-serif); }
   .msg-meta-details { padding: 5px 12px; color: var(--pi-muted); font: 12px/18px var(--pi-font, system-ui, sans-serif); overflow-wrap: anywhere; user-select: text; -webkit-user-select: text; }
   formatted-text.part { display: block; }
   formatted-text.part, .queued-message formatted-text { text-align: start; unicode-bidi: plaintext; }
