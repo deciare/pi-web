@@ -2041,7 +2041,7 @@ export class PiSessionService implements SessionRouteService {
 
   private async runDispatchedInitialCommand(ref: PiSessionRef, text: string): Promise<void> {
     await this.assertWritable(ref);
-    const session = await this.getOrOpen(ref);
+    const session = await this.getOrOpenForWrite(ref);
     const invocation = parseInitialExtensionCommand(text);
     if (invocation === undefined) throw new Error("Expected a /command invocation");
     const command = session.extensionRunner.getCommand(invocation.name);
@@ -2267,7 +2267,7 @@ export class PiSessionService implements SessionRouteService {
   /** Reply to a durable question entry, even after later conversation or replies. */
   async submitAsk(ref: PiSessionRef, askId: string, submission: AskUserSubmission): Promise<ClientSessionStatus> {
     await this.assertWritable(ref);
-    const session = await this.getOrOpen(ref);
+    const session = await this.getOrOpenForWrite(ref);
     this.assertTreeNavigationInactive(session, "answer questions");
     const ask = resolveAskUserRequest(await this.readableSessionBranch(ref, session), askId);
     const outcome = createAskUserOutcome(ask, submission, this.now().toISOString());
@@ -2277,7 +2277,7 @@ export class PiSessionService implements SessionRouteService {
   /** Skip is also a transcript reply; it does not invalidate future answers. */
   async cancelAsk(ref: PiSessionRef, askId: string): Promise<ClientSessionStatus> {
     await this.assertWritable(ref);
-    const session = await this.getOrOpen(ref);
+    const session = await this.getOrOpenForWrite(ref);
     this.assertTreeNavigationInactive(session, "skip questions");
     const ask = resolveAskUserRequest(await this.readableSessionBranch(ref, session), askId);
     return this.deliverAskOutcome(session, createAskUserOutcome(ask, undefined, this.now().toISOString()));
@@ -2503,7 +2503,7 @@ export class PiSessionService implements SessionRouteService {
     if (!decision.allowed) throw new Error("Session messaging is limited to sessions in the same registered project");
     const ref = { id: input.sessionId, cwd: decision.cwd };
     await this.assertWritable(ref);
-    const session = await this.getOrOpen(ref, { writableOnly: true });
+    const session = await this.getOrOpenForWrite(ref, { writableOnly: true });
     // Archival may finish after preflight; getOrOpen can then open the archived transcript.
     await this.assertWritable(ref);
     // Teardown can remove the old runtime before persisting its archive record.
@@ -3544,7 +3544,7 @@ export class PiSessionService implements SessionRouteService {
     const parsedAttachments = parsePromptAttachments(attachments, { enforceInlineSizeLimit: false });
     const images = (await attachmentsToInlineImages(parsedAttachments)).map((entry) => entry.image);
     await this.assertWritable(ref);
-    const session = await this.getOrOpen(ref);
+    const session = await this.getOrOpenForWrite(ref);
     this.assertTreeNavigationInactive(session, "send a prompt");
     const isQueued = session.isStreaming || session.isCompacting;
     const behavior = isQueued ? requestedBehavior ?? "followUp" : undefined;
@@ -4828,6 +4828,44 @@ export class PiSessionService implements SessionRouteService {
   }
 
   private async getOrOpen(ref: PiSessionRef, options: SessionOpenOptions = {}): Promise<PiAgentSession> {
+    return (await this.getActive(ref, options)).runtime.session;
+  }
+
+  /**
+   * A runtime that is about to write must still be the tip of its transcript
+   * file. Reads already follow the file (see {@link readableSessionBranch}); an
+   * append does not. A runtime names its own in-memory leaf as the new entry's
+   * parent, so if another process — a sync, a restore, a hand edit — added
+   * entries since it was opened, the transcript forks under an entry the file
+   * has moved past. Nothing is lost, but which branch a later read shows is then
+   * decided by write order, which is not a rule anyone chose.
+   *
+   * Idle runtimes are cheap to replace, so any count mismatch closes one and
+   * reopens it from disk before the mutation runs: the file is the record and the
+   * runtime is a cache of it. A file with fewer entries than the runtime is
+   * treated the same way. Only a rewrite from outside this process can shorten a
+   * transcript — the sync appends, and pi's own rewrites preserve the count — so
+   * a shorter file is someone's intended state. Reloading loses the in-memory
+   * tail in that case; a second branch that refuses instead would be a cost paid
+   * on every path, for a state nothing routine produces.
+   *
+   * `options` reaches the initial open, so a write path can also require the
+   * runtime to be writable at admission; the reopen follows the same rules.
+   */
+  private async getOrOpenForWrite(ref: PiSessionRef, options: { writableOnly?: boolean } = {}): Promise<PiAgentSession> {
+    const session = (await this.getActive(ref, options)).runtime.session;
+    // A running turn, a parked startup dialog, or queued work holds state that
+    // closing would discard; it is also the only state writing right now.
+    if (this.hasActiveWork(session) || this.startupSessions.has(session.sessionId)) return session;
+    const { readEntries } = this.sessionManager;
+    if (readEntries === undefined) return session;
+    const path = session.sessionFile ?? session.sessionManager.getSessionFile();
+    if (path === undefined) return session;
+    const onDisk = await readEntries.call(this.sessionManager, path);
+    if (onDisk === undefined) return session;
+    const known = session.sessionManager.getEntries?.().length;
+    if (known === undefined || onDisk.length === known) return session;
+    await this.closeActive(session.sessionId, DEFER_RUNTIME_NOTIFICATIONS);
     return (await this.getActive(ref, options)).runtime.session;
   }
 
