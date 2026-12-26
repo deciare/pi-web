@@ -77,7 +77,7 @@ export class ToolExecutionView extends LitElement {
 
         ${previewMismatch ? html`<p class="notice">${messages.t("mismatch")}</p>` : null}
         ${errorText === undefined || errorText === "" ? null : html`<pre class="error-text">${stripTerminalFormatting(errorText)}</pre>`}
-        ${visibleDiff === undefined ? this.renderTextBody(bodyText, execution.status === "error", expandedTarget) : this.renderDiffBody(visibleDiff, messages.t(actualDiff === undefined ? "previewDiff" : "appliedDiff"), expandedTarget)}
+        ${visibleDiff === undefined ? this.renderTextBody(bodyText, execution.status === "error", expandedTarget, execution.args) : this.renderDiffBody(visibleDiff, messages.t(actualDiff === undefined ? "previewDiff" : "appliedDiff"), expandedTarget)}
       </section>
     `;
   }
@@ -88,25 +88,37 @@ export class ToolExecutionView extends LitElement {
     return html`<span class=${className} title=${target.text} aria-label=${messages.t("targetDescription", { kind: target.kind, text: target.text })}>${target.text}</span>`;
   }
 
-  private renderExpandedTarget(target: ToolTarget | undefined) {
-    if (target === undefined) return null;
+  /**
+   * The collapsed header shows a one-line argument summary, which is lossy by design: three keys,
+   * strings cut at 77 characters, arrays and objects reduced to their shape. The expanded view
+   * therefore renders the call's own arguments verbatim, so nothing the model sent is unreachable.
+   */
+  private renderExpandedTarget(target: ToolTarget | undefined, args?: unknown) {
+    const argumentsText = formatArguments(args);
+    // A target generated from those same arguments would only repeat a lossier copy of them.
+    const showTarget = target !== undefined && target.generated !== true;
+    if (!showTarget && argumentsText === undefined) return null;
     return html`
-      <div class="detail-target">
+      ${showTarget ? html`<div class="detail-target">
         <span class="detail-label">${messages.t("targetLabel", { kind: target.kind })}</span>
         <pre class=${target.generated === true ? "detail-target-value generated-summary" : "detail-target-value"}>${target.text}</pre>
-      </div>
+      </div>` : null}
+      ${argumentsText === undefined ? null : html`<div class="detail-arguments">
+        <span class="detail-label">${messages.t("arguments")}</span>
+        <pre class="detail-target-value">${argumentsText}</pre>
+      </div>`}
     `;
   }
 
-  private renderTextBody(text: string | undefined, open: boolean, target: ToolTarget | undefined) {
-    if ((text === undefined || text === "") && target === undefined) return null;
+  private renderTextBody(text: string | undefined, open: boolean, target: ToolTarget | undefined, args: unknown) {
+    if ((text === undefined || text === "") && target === undefined && formatArguments(args) === undefined) return null;
     const expanded = this.textOpen ?? open;
     return html`
       <details class="text-body" ?open=${expanded} @toggle=${(event: Event) => {
         if (event.currentTarget instanceof HTMLDetailsElement) this.textOpen = event.currentTarget.open;
       }}>
         <summary class="ui-transcript-disclosure">${messages.t("details")}</summary>
-        ${expanded ? html`${this.renderExpandedTarget(target)}
+        ${expanded ? html`${this.renderExpandedTarget(target, args)}
         ${text === undefined || text === "" ? null : html`
           <div class="detail-result">
             <span class="detail-label">${messages.t("result")}</span>
@@ -190,7 +202,7 @@ export class ToolExecutionView extends LitElement {
     .text-body { min-width: 0; }
     .text-body[open], .diff-details[open] { padding-bottom: 12px; }
     .text-body > summary { color: var(--pi-muted); }
-    .detail-target, .detail-result { display: grid; gap: 4px; margin: 8px 12px 0; min-width: 0; }
+    .detail-target, .detail-arguments, .detail-result { display: grid; gap: 4px; margin: 8px 12px 0; min-width: 0; }
     .detail-label { color: var(--pi-muted); font-size: 12px; text-transform: uppercase; letter-spacing: .04em; }
     .text-body pre { margin: 0; white-space: pre-wrap; overflow-wrap: anywhere; font: 12px var(--pi-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); color: var(--pi-text); }
     .detail-result pre { box-sizing: border-box; max-width: 100%; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: thin; border: 1px solid var(--pi-border-muted); border-radius: 0; background: var(--pi-bg); padding: 8px; white-space: pre; overflow-wrap: normal; direction: ltr; text-align: left; unicode-bidi: isolate; }
@@ -234,6 +246,18 @@ function toolTarget(execution: ToolExecutionPart, path: string | undefined): Too
 
 function pathFromArgs(args: unknown): string | undefined {
   return getString(args, "path") ?? getString(args, "file_path");
+}
+
+/** Pretty-printed call arguments; `undefined` when there is nothing worth showing. */
+function formatArguments(args: unknown): string | undefined {
+  if (args === undefined || args === null) return undefined;
+  if (typeof args === "string") return args === "" ? undefined : args;
+  if (typeof args === "number" || typeof args === "boolean") return String(args);
+  if (typeof args === "object") {
+    if (Array.isArray(args) ? args.length === 0 : Object.keys(args).length === 0) return undefined;
+    return JSON.stringify(args, null, 2);
+  }
+  return undefined;
 }
 
 function editCount(execution: ToolExecutionPart): number | undefined {
