@@ -557,8 +557,11 @@ export interface SessionRef {
  */
 export interface SessionLocation {
   sessionId: string;
-  projectId: string;
-  workspaceId: string;
+  /** Present even when no registered project owns the session. */
+  cwd: string;
+  /** Absent for a session whose cwd is outside every open project's workspaces. */
+  projectId?: string;
+  workspaceId?: string;
 }
 
 export type ServerNoticeSeverity = "info" | "warning" | "error";
@@ -1593,6 +1596,11 @@ export interface WorkspaceChangedEvent {
   projectId: string;
 }
 
+/** A daemon-owned navigation structure changed: folders, placements or pins. */
+export interface NavigationChangedEvent {
+  type: "navigation.changed";
+}
+
 /** Scoped invalidation; consumers reload the current daemon-owned pin preference. */
 export interface SessionPinsChangedEvent {
   type: "session-pins.changed";
@@ -1610,5 +1618,6 @@ export type GlobalSessionEvent =
   | ModelScopeChangedEvent
   | WorkspaceChangedEvent
   | SessionPinsChangedEvent
+  | NavigationChangedEvent
   | ServerNoticeEvent;
 export type RealtimeEvent = GlobalSessionEvent | MachineStatusUiEvent;

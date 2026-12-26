@@ -9,6 +9,7 @@ import {
 import { WORKSPACE_REMOVAL_FEDERATION_TIMEOUT_MS } from "./workspaceRemovalProtocol.js";
 import { MAX_INLINE_PREVIEW_BYTES } from "./workspaceFiles.js";
 import { NAVIGATION_PREFERENCE_ROUTES } from "./navigationPreferences.js";
+import { NAVIGATION_TREE_ROUTES } from "./navigationTree.js";
 
 export { PLUGIN_BACKEND_FEDERATION_TIMEOUT_MS } from "./pluginBackendProtocol.js";
 export { WORKSPACE_REMOVAL_FEDERATION_TIMEOUT_MS } from "./workspaceRemovalProtocol.js";
@@ -44,6 +45,11 @@ export const FEDERATED_HTTP_ROUTES = [
     { method: "GET", path },
     { method: "PUT", path },
   ] satisfies FederatedHttpRouteSpec[]),
+  { method: "GET", path: NAVIGATION_TREE_ROUTES.tree, propagateCancellation: true },
+  { method: "PUT", path: NAVIGATION_TREE_ROUTES.folders },
+  { method: "PUT", path: NAVIGATION_TREE_ROUTES.placement },
+  { method: "GET", path: NAVIGATION_TREE_ROUTES.pins },
+  { method: "PUT", path: NAVIGATION_TREE_ROUTES.pins },
   { method: "GET", path: "/pi-web/status" },
   { method: "GET", path: "/config" },
   { method: "PUT", path: "/config" },

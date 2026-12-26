@@ -10,6 +10,7 @@ import {
 import { requestCancellation } from "../requestCancellation.js";
 import { PI_WEB_CAPABILITIES, supportsPiWebCapability } from "../../shared/capabilities.js";
 import { parsePiWebRuntimeComponent } from "../../shared/piWebStatusParsing.js";
+import { NAVIGATION_TREE_ROUTES } from "../../shared/navigationTree.js";
 
 export interface SessionProxyDaemon {
   request(
@@ -76,6 +77,17 @@ export function registerSessionProxyRoutes(
       if (!await requireDaemonPins(reply)) return;
       return proxy(request, reply);
     } });
+  }
+
+  // Folder-tree navigation is daemon-owned; the web process only proxies it.
+  for (const [method, path] of [
+    ["GET", NAVIGATION_TREE_ROUTES.tree],
+    ["PUT", NAVIGATION_TREE_ROUTES.folders],
+    ["PUT", NAVIGATION_TREE_ROUTES.placement],
+    ["GET", NAVIGATION_TREE_ROUTES.pins],
+    ["PUT", NAVIGATION_TREE_ROUTES.pins],
+  ] as const) {
+    app.route({ method, url: `${prefix}${path}`, handler: async (request, reply) => proxy(request, reply) });
   }
 
   for (const path of ["/sessions/cleanup/preview", "/sessions/cleanup"]) {

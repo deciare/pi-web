@@ -4,7 +4,7 @@ import { join } from "node:path";
 import Fastify from "fastify";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { registerSessionPinRoutes } from "../navigationPreferenceRoutes.js";
-import { NavigationPreferenceConflictError, NavigationPreferenceStore } from "./navigationPreferenceStore.js";
+import { NavigationPreferenceStore } from "./navigationPreferenceStore.js";
 import { SessionPinStore } from "./sessionPinStore.js";
 
 let directory: string;
@@ -20,82 +20,86 @@ beforeEach(async () => {
 afterEach(async () => { await rm(directory, { recursive: true, force: true }); });
 
 describe("daemon session pins", () => {
-  it("imports every pin scope, preserving order, revisions and cleared tombstones without modifying legacy state", async () => {
+  it("migrates v1 scoped entries into one flat v2 list, unions every scope, and never re-reads v1", async () => {
+    await writeFile(file, JSON.stringify({
+      version: 1,
+      entries: [
+        { scope: { kind: "session-pins", projectId: "p", workspaceId: "w" }, ids: ["two", "one"], revision: 3 },
+        { scope: { kind: "session-pins", projectId: "offline", workspaceId: "stale" }, ids: ["one", "old"], revision: 1 },
+        { scope: { kind: "projects" }, ids: ["not-a-pin"], revision: 1 },
+      ],
+    }), "utf8");
+    const pins = new SessionPinStore(file, legacy);
+    expect(await pins.sessionIds()).toEqual(["two", "one", "old"]);
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ version: 2, sessionIds: ["two", "one", "old"] });
+    // A second construction reads the v2 file and ignores the deleted v1 shape.
+    expect(await new SessionPinStore(file, legacy).sessionIds()).toEqual(["two", "one", "old"]);
+  });
+
+  it("imports the pre-daemon legacy file when no pin file exists, and persists even an empty import", async () => {
     const navigation = new NavigationPreferenceStore(legacy);
     await navigation.put({ kind: "projects" }, { ids: ["not-a-pin"] });
     await navigation.put({ kind: "session-pins", ...scope }, { ids: ["two", "one"] });
-    const cleared = { projectId: "offline", workspaceId: "stale" };
-    await navigation.put({ kind: "session-pins", ...cleared }, { ids: ["old"] });
-    await navigation.put({ kind: "session-pins", ...cleared }, { ids: [] });
     const original = await readFile(legacy, "utf8");
     const pins = new SessionPinStore(file, legacy);
-    expect(await pins.get(scope)).toEqual({ ids: ["two", "one"], revision: 1 });
-    expect(await pins.get(cleared)).toEqual({ ids: [], revision: 2 });
-    expect(await pins.pinnedSessionIds()).toEqual(["one", "two"]);
+    expect(await pins.sessionIds()).toEqual(["two", "one"]);
     expect(await readFile(legacy, "utf8")).toBe(original);
-    expect(await readFile(file, "utf8")).not.toContain("not-a-pin");
-    await expect(pins.put(cleared, { ids: ["resurrect"], revision: 1 })).rejects.toBeInstanceOf(NavigationPreferenceConflictError);
-    await navigation.put({ kind: "session-pins", ...scope }, { ids: ["late-legacy"] });
-    expect(await new SessionPinStore(file, legacy).get(scope)).toEqual({ ids: ["two", "one"], revision: 1 });
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ version: 2, sessionIds: ["two", "one"] });
+    await navigation.put({ kind: "session-pins", ...scope }, { ids: ["late"] });
+    expect(await new SessionPinStore(file, legacy).sessionIds()).toEqual(["two", "one"]);
   });
 
   it("persists an empty import so later legacy writes cannot be reimported", async () => {
     expect(await new SessionPinStore(file, legacy).pinnedSessionIds()).toEqual([]);
-    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ version: 1, entries: [] });
+    expect(JSON.parse(await readFile(file, "utf8"))).toEqual({ version: 2, sessionIds: [] });
     await new NavigationPreferenceStore(legacy).put({ kind: "session-pins", ...scope }, { ids: ["late"] });
-    expect(await new SessionPinStore(file, legacy).get(scope)).toEqual({ ids: [], revision: 0 });
+    expect(await new SessionPinStore(file, legacy).sessionIds()).toEqual([]);
   });
 
-  it("fails closed on corrupt legacy or authoritative state and allows retry after repair", async () => {
-    await writeFile(legacy, "broken");
-    const pins = new SessionPinStore(file, legacy);
-    await expect(pins.get(scope)).rejects.toThrow();
-    await expect(readFile(file, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
-    await rm(legacy);
-    expect(await pins.get(scope)).toEqual({ ids: [], revision: 0 });
+  it("fails closed on corrupt authoritative state and allows retry after repair", async () => {
     await writeFile(file, "broken");
-    await expect(new SessionPinStore(file, legacy).pinnedSessionIds()).rejects.toThrow();
+    const pins = new SessionPinStore(file, legacy);
+    await expect(pins.sessionIds()).rejects.toThrow();
     expect(await readFile(file, "utf8")).toBe("broken");
+    await rm(file);
+    expect(await pins.sessionIds()).toEqual([]);
   });
 
-  it("serializes atomic pin changes with revisioned replacements and isolates opaque scope IDs", async () => {
+  it("serializes atomic pin changes and drops pins for removed sessions", async () => {
     const pins = new SessionPinStore(file, legacy);
     await Promise.all([pins.setPinned(scope, "one", true), pins.setPinned(scope, "two", true)]);
-    expect(await pins.get(scope)).toEqual({ ids: ["one", "two"], revision: 2 });
-    expect(await pins.setPinned(scope, "one", true)).toEqual({ ids: ["one", "two"], revision: 2 });
-    await expect(pins.put(scope, { ids: ["stale"], revision: 1 })).rejects.toBeInstanceOf(NavigationPreferenceConflictError);
-    expect(await pins.setPinned(scope, "one", false)).toEqual({ ids: ["two"], revision: 3 });
-    expect(await pins.get({ projectId: "p", workspaceId: "one/w/one" })).toEqual({ ids: [], revision: 0 });
-    expect(await new SessionPinStore(file, legacy).get(scope)).toEqual({ ids: ["two"], revision: 3 });
+    expect(await pins.sessionIds()).toEqual(["one", "two"]);
+    expect(await pins.setPinned(scope, "one", true)).toEqual({ ids: ["one", "two"], revision: 0 });
+    await expect(pins.setPinned(scope, "", true)).rejects.toThrow();
+    expect(await pins.setPinned(scope, "one", false)).toEqual({ ids: ["two"], revision: 0 });
+    await pins.removeSessions(["two"]);
+    expect(await new SessionPinStore(file, legacy).sessionIds()).toEqual([]);
+    expect(await pins.pinnedSessionIds()).toEqual([]);
+    await pins.setSessionIds(["b", "a"]);
+    expect(await pins.pinnedSessionIds()).toEqual(["a", "b"]);
+    await expect(pins.setSessionIds(["a", "a"])).rejects.toThrow();
   });
 
-  it("publishes scoped invalidation only after committed writes, not import, no-op or failed CAS", async () => {
-    const changed = vi.fn<(scope: { projectId: string; workspaceId: string }, revision: number) => void>();
+  it("publishes a change notification only after committed writes, not import or a no-op", async () => {
+    const changed = vi.fn<() => void>();
     const pins = new SessionPinStore(file, legacy, changed);
-    await pins.get(scope);
+    await pins.sessionIds();
     expect(changed).not.toHaveBeenCalled();
     await pins.setPinned(scope, "one", true);
-    expect(changed).toHaveBeenLastCalledWith(scope, 1);
-    expect(await new SessionPinStore(file, legacy).get(scope)).toEqual({ ids: ["one"], revision: 1 });
-    await pins.setPinned(scope, "one", true);
-    await expect(pins.put(scope, { ids: [], revision: 0 })).rejects.toBeInstanceOf(NavigationPreferenceConflictError);
     expect(changed).toHaveBeenCalledTimes(1);
-    await pins.put(scope, { ids: ["two"], revision: 1 });
+    await pins.setPinned(scope, "one", true);
+    expect(changed).toHaveBeenCalledTimes(1);
+    await pins.setPinned(scope, "one", false);
     expect(changed).toHaveBeenCalledTimes(2);
-    await pins.setPinned(scope, "two", false);
-    expect(changed).toHaveBeenCalledTimes(3);
   });
 
-  it("keeps native navigation GET/PUT revisions and conflict responses compatible", async () => {
+  it("keeps the legacy scoped route answering with the flat list, so an older caller cannot corrupt it", async () => {
     const app = Fastify();
     registerSessionPinRoutes(app, new SessionPinStore(file, legacy));
     try {
       const url = "/navigation/projects/p%2Fone/workspaces/w%2Fone/session-pins";
       expect((await app.inject({ method: "GET", url })).json()).toEqual({ ids: [], revision: 0 });
-      expect((await app.inject({ method: "PUT", url, payload: { ids: ["one"], revision: 0 } })).json()).toEqual({ ids: ["one"], revision: 1 });
-      const stale = await app.inject({ method: "PUT", url, payload: { ids: [], revision: 0 } });
-      expect(stale.statusCode).toBe(409);
-      expect(stale.json()).toMatchObject({ ids: ["one"], revision: 1 });
+      expect((await app.inject({ method: "PUT", url, payload: { ids: ["one"] } })).json()).toEqual({ ids: ["one"], revision: 0 });
       expect((await app.inject({ method: "PUT", url, payload: { ids: ["one", "one"] } })).statusCode).toBe(400);
       expect((await app.inject({ method: "GET", url: "/navigation/projects" })).statusCode).toBe(404);
     } finally { await app.close(); }
