@@ -4,6 +4,8 @@ import { stylesheetIntegrationCapability } from "../plugins/styles";
 import { LitElement, css, html, type PropertyValues, type TemplateResult } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import { trustApi, type Workspace } from "../api";
+import type { MachineStatusSnapshot } from "../../../shared/machineStatus";
+import { hasStatusUnread, renderActivityIndicator, statusActivityKind, statusWorkKind } from "./activityBadge";
 import { canDeleteWorkspace, workspaceRemovalActionLabel, type WorkspaceRemovalStatuses } from "../workspaceDeletion";
 import type { WorkspaceLabelItem } from "../plugins/types";
 import { renderWorkspaceLabelInlineItems } from "./workspaceLabel";
@@ -45,6 +47,8 @@ export class WorkspaceSelector extends LitElement implements KeyboardNavigableSe
   @property({ attribute: false }) workspaceLabelItems: (workspace: Workspace) => WorkspaceLabelItem[] = () => [];
   /** The machine these workspaces belong to; every request and trust scope is per machine. */
   @property({ attribute: false }) machineId = "local";
+  /** Status tree of the machine these workspaces belong to; absent means no indicators. */
+  @property({ attribute: false }) statusSnapshot: MachineStatusSnapshot | undefined;
   @property({ attribute: false }) workspaceRemovalStatuses: WorkspaceRemovalStatuses = new Map();
   /** The plugin's "new worktree" action, which the workspace list heading used to carry. */
   @property({ attribute: false }) createAction?: { title: string; run: () => unknown };
@@ -102,6 +106,14 @@ export class WorkspaceSelector extends LitElement implements KeyboardNavigableSe
 
   private isDeleting(workspace: Workspace): boolean {
     return this.workspaceRemovalStatuses.get(workspace.id) === "removing";
+  }
+
+  private workspaceIndicator(workspace: Workspace): TemplateResult | undefined {
+    const flags = this.statusSnapshot?.workspaces[workspace.id];
+    const kind = statusActivityKind(flags);
+    const unreadLabel = hasStatusUnread(flags) ? projectMessages.t("workspaceUnread") : undefined;
+    const workKind = statusWorkKind(flags);
+    return renderActivityIndicator(kind, workKind === "terminal" ? projectMessages.t("workspaceTerminal") : projectMessages.t("workspaceActive"), unreadLabel, workKind);
   }
 
   private renderTrust(workspace: Workspace): TemplateResult {
@@ -186,7 +198,7 @@ export class WorkspaceSelector extends LitElement implements KeyboardNavigableSe
         .accessibleName=${messages.t("selectWorkspace")}
         .primary=${this.selected?.label ?? ""}
         .secondary=${this.selected === undefined ? undefined : this.workspaceDetail(this.selected)}
-        .options=${this.workspaces.map((workspace) => ({ id: workspace.id, label: workspace.label, detail: this.workspaceDetail(workspace) }))}
+        .options=${this.workspaces.map((workspace) => ({ id: workspace.id, label: workspace.label, detail: this.workspaceDetail(workspace), indicator: this.workspaceIndicator(workspace) }))}
         .selectedId=${this.selected?.id}
         .loading=${this.loading}
         .onChoose=${(id: string) => { const workspace = this.workspaces.find((candidate) => candidate.id === id); if (workspace !== undefined) void this.onSelect?.(workspace); }}

@@ -121,20 +121,26 @@ describe("header identity", () => {
 });
 
 describe("machine status wiring", () => {
-  it("gives machine sections every snapshot and the tree the selected machine's session flags", async () => {
+  it("gives machine sections every snapshot, the selectors the selected machine's tree, and the tree its session flags", async () => {
     const local = machineStatusSnapshot({ machine: { "core:working": true }, sessions: { "child-1": { "core:working": true } } });
     const remote = machineStatusSnapshot({ machine: { "core:unread": true } });
     const panel = await mountPanel({ local, "remote-a": remote }, machine("local"));
     expect(section(panel, "machine-switcher", MachineSwitcher).statusSnapshots).toEqual({ local, "remote-a": remote });
     expect(section(panel, "machine-list", MachineList).statusSnapshots).toEqual({ local, "remote-a": remote });
+    expect(section(panel, "project-selector", ProjectSelector).statusSnapshot).toBe(local);
+    expect(section(panel, "workspace-selector", WorkspaceSelector).statusSnapshot).toBe(local);
     expect(section(panel, "session-folder-tree", SessionFolderTree).sessionFlags).toBe(local.sessions);
     panel.selectedMachine = machine("remote-a");
     await panel.updateComplete;
+    expect(section(panel, "project-selector", ProjectSelector).statusSnapshot).toBe(remote);
+    expect(section(panel, "workspace-selector", WorkspaceSelector).statusSnapshot).toBe(remote);
     expect(section(panel, "session-folder-tree", SessionFolderTree).sessionFlags).toBe(remote.sessions);
   });
 
-  it("leaves the tree without a snapshot when the selected machine has none", async () => {
+  it("leaves the tree and selectors without a snapshot when the selected machine has none", async () => {
     const panel = await mountPanel({ "remote-a": machineStatusSnapshot() }, machine("local"));
+    expect(section(panel, "project-selector", ProjectSelector).statusSnapshot).toBeUndefined();
+    expect(section(panel, "workspace-selector", WorkspaceSelector).statusSnapshot).toBeUndefined();
     expect(section(panel, "session-folder-tree", SessionFolderTree).sessionFlags).toBeUndefined();
   });
 });

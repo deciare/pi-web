@@ -4,6 +4,8 @@ import { stylesheetIntegrationCapability } from "../plugins/styles";
 import { LitElement, css, html, type PropertyValues, type TemplateResult } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import { trustApi, workspacesApi, type Project } from "../api";
+import type { MachineStatusSnapshot } from "../../../shared/machineStatus";
+import { hasStatusUnread, renderActivityIndicator, statusActivityKind, statusWorkKind } from "./activityBadge";
 import type { KeyboardNavigableSection } from "./navigationFocus";
 import { createActionMenuController } from "./actionMenu";
 import { renderCopyIdAction } from "./copyIdAction";
@@ -44,6 +46,8 @@ export class ProjectSelector extends LitElement implements KeyboardNavigableSect
   @property({ type: Boolean }) loading = false;
   /** The machine these projects belong to; every request and trust scope is per machine. */
   @property({ attribute: false }) machineId = "local";
+  /** Status tree of the machine these projects belong to; absent means no indicators. */
+  @property({ attribute: false }) statusSnapshot: MachineStatusSnapshot | undefined;
   @property({ attribute: false }) onSelect?: (project: Project) => void | Promise<void>;
   @property({ attribute: false }) onClose?: (project: Project) => void | Promise<void>;
   @property({ attribute: false }) onProjectSettings?: (project: Project) => void;
@@ -154,6 +158,14 @@ export class ProjectSelector extends LitElement implements KeyboardNavigableSect
     if (confirm(projectMessages.t("confirmClose", { name: project.name }))) void this.onClose?.(project);
   }
 
+  private projectIndicator(project: Project): TemplateResult | undefined {
+    const flags = this.statusSnapshot?.projects[project.id];
+    const kind = statusActivityKind(flags);
+    const unreadLabel = hasStatusUnread(flags) ? projectMessages.t("projectUnread") : undefined;
+    const workKind = statusWorkKind(flags);
+    return renderActivityIndicator(kind, workKind === "terminal" ? projectMessages.t("projectTerminal") : projectMessages.t("projectActive"), unreadLabel, workKind);
+  }
+
   override render(): TemplateResult {
     const selected = this.selected;
     const index = selected === undefined ? -1 : this.projects.findIndex((project) => project.id === selected.id);
@@ -164,7 +176,7 @@ export class ProjectSelector extends LitElement implements KeyboardNavigableSect
         .accessibleName=${messages.t("selectProject")}
         .primary=${this.selected?.name ?? ""}
         .secondary=${this.selected?.path}
-        .options=${this.projects.map((project) => ({ id: project.id, label: project.name, detail: project.path }))}
+        .options=${this.projects.map((project) => ({ id: project.id, label: project.name, detail: project.path, indicator: this.projectIndicator(project) }))}
         .selectedId=${this.selected?.id}
         .loading=${this.loading}
         .onChoose=${(id: string) => { const project = this.projects.find((candidate) => candidate.id === id); if (project !== undefined) void this.onSelect?.(project); }}

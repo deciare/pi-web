@@ -3,6 +3,7 @@ import { pluginStyles } from "../../src/client/src/plugins/styles";
 import type { NavigationTreeSession, NavigationTreeSnapshot } from "../../src/shared/navigationTree";
 import type { Machine } from "../../src/client/src/api";
 import type { WorkspaceLabelItem } from "../../src/client/src/plugins/types";
+import { machineStatusSnapshot } from "../../src/client/src/machineStatus.testSupport";
 
 // Real component, deterministic local data; no app runtime or session daemon.
 pluginStyles.registerRoot(document);
@@ -23,6 +24,7 @@ panel.machines = [machine];
 panel.selectedMachine = machine;
 panel.projects = [project];
 panel.selectedProject = project;
+panel.machineStatusSnapshots = { local: machineStatusSnapshot({ projects: { [project.id]: { "core:terminal": true } } }) };
 panel.workspaces = [
   { id: "w1", projectId: project.id, label: "house/v1.202611.1", path: "/data/home/src/pi-web", isMain: true, effectiveConfig: {} },
   { id: "w2", projectId: project.id, label: "topic", path: "/data/home/src/pi-web/topic", isMain: false, effectiveConfig: {} },

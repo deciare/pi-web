@@ -51,8 +51,10 @@ test("the folder tree lays out under the selectors and scrolls internally", asyn
 
   const trigger = page.locator("app-navigation-panel project-selector .selector-trigger");
   await expect(trigger).toContainText("pi-web");
+  await expect(trigger.locator(".activity-indicator.terminal")).toBeVisible();
   await trigger.click();
   await expect(page.locator("app-navigation-panel project-selector [role=option]")).toHaveCount(1);
+  await expect(page.locator("app-navigation-panel project-selector [role=option] .activity-indicator.terminal")).toBeVisible();
   const focused = await page.evaluate(() => {
     const button = document.querySelector("app-navigation-panel")?.shadowRoot?.querySelector("project-selector")?.shadowRoot?.querySelector("selector-control")?.shadowRoot?.querySelector(".selector-trigger");
     return button?.matches(":focus") === true;

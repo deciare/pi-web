@@ -233,6 +233,7 @@ export class AppNavigationPanel extends LitElement {
           .selected=${this.selectedProject}
           .loading=${this.projectSelectionLoading}
           .machineId=${this.selectedMachine?.id ?? "local"}
+          .statusSnapshot=${this.selectedMachineStatusSnapshot()}
           .onSelect=${this.childCallbacks.selectProject}
           .onProjectSettings=${this.onProjectSettings}
           .onClose=${this.childCallbacks.closeProject}
@@ -245,6 +246,7 @@ export class AppNavigationPanel extends LitElement {
           .selected=${this.selectedWorkspace}
           .loading=${this.projectSelectionLoading}
           .machineId=${this.selectedMachine?.id ?? "local"}
+          .statusSnapshot=${this.selectedMachineStatusSnapshot()}
           .workspaceRemovalStatuses=${this.workspaceRemovalStatuses}
           .workspaceLabelItems=${this.workspaceLabelItems}
           .createAction=${this.createWorkspaceAction}
