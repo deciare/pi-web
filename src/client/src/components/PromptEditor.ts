@@ -67,6 +67,17 @@ function isPlainEscape(event: KeyboardEvent): boolean {
   return event.key === "Escape" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
 }
 
+/**
+ * `defaultKeymap` binds block comment to `Alt-A`, whose macOS spelling is `Ctrl-A`. Two
+ * problems follow. CodeMirror resolves a shifted letter back to that binding through the
+ * unshifted base character, so `Ctrl-Shift-A` inserts a comment where macOS selects to the
+ * start of the line — a key macOS users press constantly in a composer. And on macOS the
+ * claim is invisible in the shortcut settings, because it belongs to the editor rather than
+ * to a PI WEB action. Drop the claim: `Mod-/` still toggles a block comment (`<!-- -->` in
+ * markdown), so nothing is lost, and Ctrl-A belongs to the platform's own line editing.
+ */
+const editorKeymapWithoutBlockCommentShortcut = defaultKeymap.filter((binding) => binding.mac !== "Ctrl-A");
+
 @customElement("prompt-editor")
 export class PromptEditor extends LitElement {
   constructor() {
@@ -514,7 +525,7 @@ export class PromptEditor extends LitElement {
             { key: "Shift-Tab", run: (view) => indentWithTab.shift?.(view) ?? false },
             { key: "Backspace", run: (view) => deleteMarkupBackward(view) },
             ...historyKeymap,
-            ...defaultKeymap,
+            ...editorKeymapWithoutBlockCommentShortcut,
           ]),
         ],
       }),
