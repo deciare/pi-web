@@ -16,6 +16,10 @@ export interface SessionServiceDependencyInput {
   sessionPins: NonNullable<PiSessionServiceDependencies["sessionPins"]>;
   /** Drops folder placement and pins for archived or deleted sessions. */
   onSessionsRemoved?: PiSessionServiceDependencies["onSessionsRemoved"];
+  /** Drops a cached navigation-tree snapshot after a session catalog change. */
+  onSessionCatalogChanged?: PiSessionServiceDependencies["onSessionCatalogChanged"];
+  /** Announces the first persisted message, after which the catalog can list the session. */
+  onSessionBecameDurable?: PiSessionServiceDependencies["onSessionBecameDurable"];
   sessionManager: PiSessionServiceDependencies["sessionManager"];
   modelRuntime: PiSessionServiceDependencies["modelRuntime"];
   workspaceActivity: NonNullable<PiSessionServiceDependencies["workspaceActivity"]>;
@@ -68,6 +72,8 @@ export function sessionServiceDependencies(input: SessionServiceDependencyInput)
     archiveStore: input.archiveStore,
     sessionPins: input.sessionPins,
     ...(input.onSessionsRemoved === undefined ? {} : { onSessionsRemoved: input.onSessionsRemoved }),
+    ...(input.onSessionCatalogChanged === undefined ? {} : { onSessionCatalogChanged: input.onSessionCatalogChanged }),
+    ...(input.onSessionBecameDurable === undefined ? {} : { onSessionBecameDurable: input.onSessionBecameDurable }),
     workspaceActivity: input.workspaceActivity,
     logger: input.logger,
     ...(input.spawnTargets === undefined ? {} : { spawnTargets: input.spawnTargets }),

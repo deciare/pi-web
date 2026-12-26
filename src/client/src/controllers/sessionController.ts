@@ -77,6 +77,10 @@ export interface SessionControllerDependencies {
   onSelectedSessionReady?: (selection: SelectedSessionReady) => void;
   /** Opens the move-session dialog; the shell owns the project picker and the navigation that follows. */
   onMoveSession?: (session: SessionInfo) => void;
+  /** Browser-only navigation state for a temporary row follows it to the real session id. */
+  onTransientSessionReplaced?: (previousId: string, session: SessionInfo) => void;
+  /** Browser-only navigation state for a transient row is dropped with it. */
+  onTransientSessionRemoved?: (sessionId: string) => void;
   /** Capture before reading; publish only an accepted authoritative runtime snapshot. */
   observeSessionSnapshot?: (machineId: string, sessionId: string) => (status: SessionStatus) => void;
   /** Selection can be restored without joining a transcript hidden by the shell. */
@@ -113,6 +117,8 @@ interface PendingSessionStart {
   session: ClientPendingStartSessionInfo;
   queuedSends: QueuedPendingSessionSend[];
   discarded: boolean;
+  /** A rename asked for before the daemon returned a session id, applied once it has one. */
+  requestedName?: string;
   /**
    * The real session id, learned from the daemon's `session.startup` events
    * long before the create request resolves. It is what lets the startup view
@@ -161,6 +167,8 @@ export class SessionController {
   private readonly replacePromptEditorText: SessionControllerDependencies["replacePromptEditorText"];
   private readonly onSelectedSessionReady: SessionControllerDependencies["onSelectedSessionReady"];
   private readonly onMoveSession: SessionControllerDependencies["onMoveSession"];
+  private readonly onTransientSessionReplaced: SessionControllerDependencies["onTransientSessionReplaced"];
+  private readonly onTransientSessionRemoved: SessionControllerDependencies["onTransientSessionRemoved"];
   private readonly observeSessionSnapshot: SessionControllerDependencies["observeSessionSnapshot"];
   private readonly isChatVisible: () => boolean;
   private readonly canRejoinSelectedSession: () => boolean;
@@ -220,6 +228,8 @@ export class SessionController {
     this.replacePromptEditorText = deps.replacePromptEditorText;
     this.onSelectedSessionReady = deps.onSelectedSessionReady;
     this.onMoveSession = deps.onMoveSession;
+    this.onTransientSessionReplaced = deps.onTransientSessionReplaced;
+    this.onTransientSessionRemoved = deps.onTransientSessionRemoved;
     this.observeSessionSnapshot = deps.observeSessionSnapshot;
     this.isChatVisible = deps.isChatVisible ?? (() => true);
     this.canRejoinSelectedSession = deps.canRejoinSelectedSession ?? (() => true);
@@ -1109,6 +1119,7 @@ export class SessionController {
 
   async deleteCachedNewSession(session = this.getState().selectedSession) {
     if (session === undefined || !isTransientNewSessionInfo(session, this.statusForSession(session))) return;
+    this.onTransientSessionRemoved?.(session.id);
     const pendingStart = isClientPendingStartSessionInfo(session) ? this.pendingSessionStarts.get(session.id) : undefined;
     if (pendingStart !== undefined) {
       pendingStart.discarded = true;
@@ -1136,6 +1147,17 @@ export class SessionController {
     const next = this.automaticReplacementSession(sessions);
     if (next !== undefined) await this.selectSessionAfterNavigation(next, expected);
     else await this.clearSessionAfterNavigation(expected);
+  }
+
+  private async applyRequestedSessionName(session: SessionInfo, name: string, pending: PendingSessionStart): Promise<void> {
+    try {
+      await this.api.setSessionName(session, name, pending.machineId);
+    } catch (error) {
+      this.browserErrors.reportLocalized(
+        workspaceBrowserErrorScope(pending.machineId, pending.originWorkspace.projectId, pending.workspaceId),
+        () => errorMessage(error),
+      );
+    }
   }
 
   async restoreSession(session = this.getState().selectedSession): Promise<SessionInfo | undefined> {
@@ -1193,7 +1215,25 @@ export class SessionController {
   }
 
   async renameSession(session: SessionRef, name: string, machineId: string): Promise<void> {
-    await this.api.setSessionName(session, name, machineId);
+    const trimmed = name.trim();
+    if (trimmed === "") return;
+    // A pending start has no backend id yet, so the name is remembered and
+    // applied when the daemon answers with one. A session with no transcript
+    // yet only holds the name in memory (Pi writes the file on the first user
+    // or assistant message), so a discarded transient row leaves nothing.
+    const pending = this.pendingSessionStarts.get(session.id);
+    if (pending !== undefined) {
+      pending.requestedName = trimmed;
+      pending.session = { ...pending.session, name: trimmed };
+      this.applySessionName(session.id, trimmed);
+      return;
+    }
+    // A session with no transcript is restored from the browser's cached-new
+    // entry after a workspace change; keep that entry's label in step, or the
+    // row would come back under its old label while the runtime keeps the new
+    // name. Once the first message persists it, the transcript owns the name.
+    if (isCachedNewSessionInfo(session as SessionInfo)) rememberCachedNewSession({ ...(session as SessionInfo), name: trimmed }, machineId);
+    await this.api.setSessionName(session, trimmed, machineId);
     // Live events update connected clients; refresh the listing in case we missed
     // the event. A failed refresh must not make a successful save look like it failed.
     if (selectedMachineId(this.getState()) === machineId) void this.refreshCurrentWorkspaceSessions(machineId);
@@ -2001,6 +2041,7 @@ export class SessionController {
     const queuedSends = pending.queuedSends.splice(0);
     const releasedCreatedSessions = this.takeSuppressedCreatedSessionsFor(pending.cwd, pending.machineId, session.id);
     if (pending.discarded) {
+      this.onTransientSessionRemoved?.(tempId);
       clearDraft(machineSessionKey(pending.machineId, tempId));
       clearStagedAttachments(machineSessionKey(pending.machineId, tempId));
       this.setState({ clientQueuedSessionMessages: omitKey(this.getState().clientQueuedSessionMessages, tempId) });
@@ -2011,13 +2052,20 @@ export class SessionController {
       return;
     }
 
-    rememberCachedNewSession(session, pending.machineId);
+    // Carry a name chosen before the daemon answered into the row the pending
+    // one becomes; the `/name` write below makes it authoritative. The cached
+    // entry keeps it too, so leaving and returning to this workspace restores
+    // the label even though the daemon still has no transcript to list.
+    const namedSession = pending.requestedName === undefined ? session : { ...session, name: pending.requestedName };
+    rememberCachedNewSession(namedSession, pending.machineId);
     moveDraft(machineSessionKey(pending.machineId, tempId), machineSessionKey(pending.machineId, session.id));
     moveStagedAttachments(machineSessionKey(pending.machineId, tempId), machineSessionKey(pending.machineId, session.id));
-    const cachedSession = markCachedNewSessionInfo(session, pending.machineId);
+    const cachedSession = markCachedNewSessionInfo(namedSession, pending.machineId);
+    if (pending.requestedName !== undefined) await this.applyRequestedSessionName(cachedSession, pending.requestedName, pending);
     const errorOwner = this.captureSessionErrorOwner(session, pending.originWorkspace);
     if (!this.isCurrentPendingStart(pending)) {
       this.setState({ clientQueuedSessionMessages: omitKey(this.getState().clientQueuedSessionMessages, tempId) });
+      this.onTransientSessionReplaced?.(tempId, cachedSession);
       await this.flushQueuedPendingSends(cachedSession, pending.machineId, queuedSends, errorOwner);
       return;
     }
@@ -2033,6 +2081,9 @@ export class SessionController {
       ...(!useNavigation && wasSelected ? { selectedSession: cachedSession, status: state.sessionStatuses[cachedSession.id], activity: state.sessionActivities[cachedSession.id], pendingDialogs: state.sessionStatuses[cachedSession.id]?.pendingDialogs ?? [], closedDialogs: [] } : {}),
       error: "",
     });
+    // Move browser-only row state only after the list swap, so the temporary
+    // and resolved ids never render as two rows in one frame.
+    this.onTransientSessionReplaced?.(tempId, cachedSession);
     this.applyReleasedCreatedSessions(releasedCreatedSessions, pending.machineId);
     if (wasSelected) await this.reconcileCompletedPendingSelection(pending, cachedSession);
     await this.flushQueuedPendingSends(cachedSession, pending.machineId, queuedSends, errorOwner);
@@ -2223,6 +2274,7 @@ export class SessionController {
       moveStagedAttachments(this.sessionCacheKey(session.id), this.sessionCacheKey(replacement.id));
       forgetCachedNewSession(session.id, machineId);
       const cachedReplacement = markCachedNewSessionInfo(replacement, machineId);
+      this.onTransientSessionReplaced?.(session.id, cachedReplacement);
       const wasSelected = this.getState().selectedSession?.id === session.id;
       // A session.created broadcast can insert the replacement before HTTP resolves.
       this.setState({

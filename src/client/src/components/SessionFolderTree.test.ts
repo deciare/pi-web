@@ -183,4 +183,97 @@ describe("session folder tree", () => {
     [...element.renderRoot.querySelectorAll<HTMLButtonElement>(".action-menu-panel button")].find((button) => button.textContent.trim() === "Unpin session")?.click();
     expect(onUnpin).toHaveBeenCalledWith(expect.objectContaining({ id: "pinned" }));
   });
+
+  it("starts a new session inside a folder from the folder menu", async () => {
+    const onStart = vi.fn();
+    const element = await mount({ onStart, canStart: true });
+    folderRows(element)[0]?.querySelector<HTMLElement>(".action-menu-toggle")?.click();
+    await element.updateComplete;
+    const button = [...element.renderRoot.querySelectorAll<HTMLButtonElement>(".action-menu-panel button")].find((candidate) => candidate.textContent.trim() === "New session inside");
+    if (button === undefined) throw new Error("Missing new-session-inside action");
+    button.click();
+    expect(onStart).toHaveBeenCalledWith("f1");
+  });
+
+  it("reports the rename action for the selected row, leaving the name to the shell's dialog", async () => {
+    const onRename = vi.fn();
+    const element = await mount({ onRename });
+    const row = rows(element).find((candidate) => candidate.dataset["sessionId"] === "root");
+    if (row === undefined) throw new Error("Missing row");
+    row.querySelector<HTMLElement>(".action-menu-toggle")?.click();
+    await element.updateComplete;
+    const rename = [...element.renderRoot.querySelectorAll<HTMLButtonElement>(".action-menu-panel button")].find((button) => button.textContent.trim() === "Rename…");
+    if (rename === undefined) throw new Error("Missing rename action");
+    rename.click();
+    await element.updateComplete;
+    expect(onRename).toHaveBeenCalledWith(expect.objectContaining({ id: "root" }));
+    expect(element.renderRoot.querySelector(".action-menu-panel")).toBeNull();
+  });
+
+  it("does not scroll on a tree refresh when the selected session has not changed", async () => {
+    const first = tree.sessions[0];
+    const second = tree.sessions[2];
+    if (first === undefined || second === undefined) throw new Error("Missing session fixtures");
+    const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => undefined);
+    const element = await mount({ selectedSession: first });
+    await Promise.resolve();
+    expect(scroll).toHaveBeenCalledOnce();
+    scroll.mockClear();
+
+    // A background refresh replaces the snapshot; the selection id is unchanged.
+    element.tree = { ...tree };
+    await element.updateComplete;
+    await Promise.resolve();
+    expect(scroll).not.toHaveBeenCalled();
+
+    // A deliberate selection change still reveals the new row.
+    element.selectedSession = second;
+    await element.updateComplete;
+    await Promise.resolve();
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+  });
+
+  it("scrolls a newly created session into view once", async () => {
+    const pendingTree: NavigationTreeSnapshot = {
+      revision: 1,
+      folders: [{ id: "f1", parentId: null, name: "Work" }],
+      placements: { fresh: ["f1"] },
+      sessionIds: [],
+      sessions: [session("fresh", "2026-11-05T00:00:00Z", { persisted: false, clientPendingStart: true, projectId: "p1", workspaceId: "w1" })],
+    };
+    const pending = pendingTree.sessions[0];
+    if (pending === undefined) throw new Error("Missing pending row");
+    const scroll = vi.spyOn(HTMLElement.prototype, "scrollIntoView").mockImplementation(() => undefined);
+    const element = await mount({ tree: pendingTree, selectedSession: pending });
+    await element.updateComplete;
+    await Promise.resolve();
+    expect(scroll).toHaveBeenCalledExactlyOnceWith({ block: "nearest" });
+
+    // Background refreshes of the same newly created row do not pull the list
+    // back to it a second time.
+    scroll.mockClear();
+    element.tree = { ...pendingTree };
+    await element.updateComplete;
+    await Promise.resolve();
+    expect(scroll).not.toHaveBeenCalled();
+  });
+
+  it("offers rename and folder placement on an unsaved new session, without destructive full-session actions", async () => {
+    const transientTree: NavigationTreeSnapshot = {
+      revision: 1,
+      folders: [{ id: "f1", parentId: null, name: "Work" }],
+      placements: { fresh: ["f1"] },
+      sessionIds: [],
+      sessions: [session("fresh", "2026-11-05T00:00:00Z", { name: "Fresh", persisted: false, projectId: "p1", workspaceId: "w1" })],
+    };
+    const element = await mount({ tree: transientTree, onRename: vi.fn() });
+    const row = rows(element).find((candidate) => candidate.dataset["sessionId"] === "fresh");
+    if (row === undefined) throw new Error("Missing transient row");
+    row.querySelector<HTMLElement>(".action-menu-toggle")?.click();
+    await element.updateComplete;
+    const labels = [...element.renderRoot.querySelectorAll<HTMLButtonElement>(".action-menu-panel button")].map((button) => button.textContent.trim());
+    expect(labels).toEqual(expect.arrayContaining(["Rename…", "Move to folder…", "Delete transient new session"]));
+    expect(labels).not.toContain("Archive");
+    expect(labels).not.toContain("Move to project…");
+  });
 });

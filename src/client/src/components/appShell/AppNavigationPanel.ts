@@ -91,7 +91,7 @@ export class AppNavigationPanel extends LitElement {
   @property({ attribute: false }) onSelectWorkspace?: (workspace: Workspace) => void | Promise<void>;
   @property({ attribute: false }) onDeleteWorkspace?: (workspace: Workspace) => void | Promise<void>;
   @property({ attribute: false }) onViewWorkspaceRemovalOutput?: (workspace: Workspace) => void;
-  @property({ attribute: false }) onStartSession?: () => void | Promise<void>;
+  @property({ attribute: false }) onStartSession?: (folderId?: string | null) => void | Promise<void>;
   @property({ attribute: false }) onSelectSession?: (session: SessionInfo) => void | Promise<void>;
   @property({ attribute: false }) onRenameSession?: (session: SessionInfo) => void;
   @property({ attribute: false }) onArchiveSession?: (session: SessionInfo) => void | Promise<void>;
@@ -157,7 +157,7 @@ export class AppNavigationPanel extends LitElement {
     viewWorkspaceRemovalOutput: (workspace: Workspace) => this.onViewWorkspaceRemovalOutput?.(workspace),
     toggleSessions: () => { this.onToggleSessions?.(); },
     archivedCollapsed: () => this.onArchivedCollapsed?.(),
-    startSession: () => this.onStartSession?.(),
+    startSession: (folderId?: string | null) => { void this.onStartSession?.(folderId); },
     selectSession: (session: SessionInfo) => this.onSelectSession?.(session),
     renameSession: (session: SessionInfo) => { this.onRenameSession?.(session); },
     archiveSession: (session: SessionInfo) => this.onArchiveSession?.(session),

@@ -165,6 +165,27 @@ describe("folder tree integration", () => {
     expect(onSetPins).toHaveBeenCalledWith(["root"]);
   });
 
+  it("passes the folder a session is started in, so the row lands there", async () => {
+    const panel = await mountPanel({}, machine("local"));
+    const onStartSession = vi.fn();
+    panel.navigationTree = navigationTree();
+    panel.canStartSession = true;
+    panel.onStartSession = onStartSession;
+    await panel.updateComplete;
+    const element = section(panel, "session-folder-tree", SessionFolderTree);
+    await element.updateComplete;
+    const folder = element.shadowRoot?.querySelector(".folder-row");
+    const toggle = folder?.querySelector<HTMLButtonElement>(".action-menu-toggle");
+    if (toggle === null || toggle === undefined) throw new Error("Missing folder menu");
+    toggle.click();
+    await element.updateComplete;
+    const item = [...(element.shadowRoot?.querySelectorAll<HTMLButtonElement>(".action-menu-panel button") ?? [])]
+      .find((button) => button.textContent?.trim() === "New session inside");
+    if (item === undefined) throw new Error("Missing new-session-inside action");
+    item.click();
+    expect(onStartSession).toHaveBeenCalledWith("f1");
+  });
+
   it("forwards session callbacks through a stable indirection", async () => {
     const panel = await mountPanel({}, machine("local"));
     const element = section(panel, "session-folder-tree", SessionFolderTree);

@@ -80,7 +80,7 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
   @property({ attribute: false }) onSetPins?: (sessionIds: readonly string[]) => Promise<void>;
 
   @property({ attribute: false }) onSelect?: (session: NavigationTreeSession) => void | Promise<void>;
-  @property({ attribute: false }) onStart?: () => void;
+  @property({ attribute: false }) onStart?: (folderId?: string | null) => void;
   @property({ attribute: false }) onToggleCollapsed?: () => void;
   @property({ attribute: false }) onPin?: (session: NavigationTreeSession) => void | Promise<void>;
   @property({ attribute: false }) onUnpin?: (session: NavigationTreeSession) => void | Promise<void>;
@@ -134,13 +134,23 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
     }
   }
 
-  protected override updated(changed: PropertyValues<this>): void {
-    if (changed.has("selectedSession") && this.selectedSession !== undefined) this.revealSelected();
-    else if (changed.has("tree") && this.selectedSession !== undefined && this.pendingScroll) this.scrollSelectedIntoView();
-    this.pendingScroll = false;
+  protected override updated(): void {
+    const selected = this.selectedSession;
+    if (selected === undefined) {
+      this.lastScrolledSessionId = undefined;
+      return;
+    }
+    // Scroll only when the selection actually changes. A background tree
+    // refresh can replace the selected session object while its id is the
+    // same, and a working session elsewhere must not pull the list away from
+    // the row the user is trying to reach.
+    if (selected.id === this.lastScrolledSessionId) return;
+    if (this.tree?.sessions.some((session) => session.id === selected.id) !== true) return;
+    this.lastScrolledSessionId = selected.id;
+    this.revealSelected();
   }
 
-  private pendingScroll = false;
+  private lastScrolledSessionId: string | undefined;
 
   /**
    * Render-order candidates for automatic selection after a session leaves the
@@ -277,6 +287,7 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
           <button class="ui-button ui-button--icon action-menu-toggle" aria-expanded=${String(open)} aria-controls=${folderMenuId(node.folder.id)} title=${messages.t("folderMenu")} @click=${(event: MouseEvent) => { event.stopPropagation(); this.toggleFolderMenu(node.folder.id); }}>⋯</button>
           ${open ? html`
             <div popover="auto" class="action-menu-panel ui-menu ui-nav-row-menu ui-popup-panel" id=${folderMenuId(node.folder.id)} @click=${(event: MouseEvent) => { event.stopPropagation(); }}>
+              <button class="ui-button ui-menu-item" ?disabled=${!this.canStart} @click=${() => { this.closeMenus(); this.onStart?.(node.folder.id); }}>${messages.t("newSessionInside")}</button>
               <button class="ui-button ui-menu-item" @click=${() => { this.closeMenus(); void this.createFolder(node.folder.id); }}>${messages.t("newSubfolder")}</button>
               <button class="ui-button ui-menu-item" @click=${() => { this.closeMenus(); void this.renameFolder(node.folder); }}>${messages.t("renameFolder")}</button>
               <button class="ui-button ui-menu-item" @click=${() => { this.closeMenus(); this.moveFolderTarget = node.folder; }}>${messages.t("moveFolder")}</button>
@@ -436,7 +447,11 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
               <button class="danger ui-button ui-menu-item" @click=${() => { this.closeMenus(); this.confirmDeleteArchived(session); }}>${messages.t("deleteArchived")}</button>
             `
           : isTransientNewSessionInfo(session, status)
-            ? html`<button class="ui-button ui-menu-item" @click=${() => { this.closeMenus(); void this.onDelete?.(session); }}>${messages.t("deleteTransient")}</button>`
+            ? html`
+                ${this.onRename === undefined ? null : html`<button class="ui-button ui-menu-item" @click=${() => { this.closeMenus(); this.onRename?.(session); }}>${messages.t("renameSession")}</button>`}
+                <button class="ui-button ui-menu-item" @click=${() => { this.closeMenus(); this.moveTarget = session; }}>${messages.t("moveToFolder")}</button>
+                <button class="ui-button ui-menu-item" @click=${() => { this.closeMenus(); void this.onDelete?.(session); }}>${messages.t("deleteTransient")}</button>
+              `
             : html`
                 ${this.onRename === undefined ? null : html`<button class="ui-button ui-menu-item" @click=${() => { this.closeMenus(); this.onRename?.(session); }}>${messages.t("renameSession")}</button>`}
                 <button class="ui-button ui-menu-item" @click=${() => { this.closeMenus(); void this.onMoveProject?.(session); }}>${messages.t("moveToProject")}</button>
@@ -531,8 +546,6 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
 
   private setFilter(filter: "current" | "all"): void {
     this.filter = filter;
-    this.pendingScroll = true;
-    if (this.selectedSession !== undefined) this.revealSelected();
   }
 
   private toggleFolder(id: string): void {
@@ -589,12 +602,7 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
     return this.run(async () => {
       if (this.onSetPlacement === undefined) throw new Error("Session placement is unavailable");
       await this.onSetPlacement(sessionId, folderIds);
-      this.reloadAfterWrite();
     });
-  }
-
-  private reloadAfterWrite(): void {
-    this.pendingScroll = true;
   }
 
   private async createFolder(parentId: string | null): Promise<void> {
@@ -745,7 +753,6 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
       changed = true;
     }
     if (changed) this.expansionRevision += 1;
-    this.pendingScroll = true;
     void this.updateComplete.then(() => { this.scrollSelectedIntoView(); });
   }
 
@@ -776,6 +783,9 @@ export class SessionFolderTree extends LitElement implements KeyboardNavigableSe
     .ui-dialog-footer > .ui-button + .ui-button { border-inline-start: 1px solid var(--pi-border-muted); }
     .selection-toolbar { display: none; }
     .tree-body { isolation: isolate; }
+    /* Programmatic reveal (a selected/new row) is a scrollIntoView with default
+       behavior, which uses this. Reduced-motion users get the instant jump. */
+    @media (prefers-reduced-motion: no-preference) { .tree-body { scroll-behavior: smooth; } }
 
     /*
      * Theme levers. Structural knobs are custom properties so a house theme
