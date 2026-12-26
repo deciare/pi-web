@@ -56,6 +56,16 @@ function chatLineIdentity(index: number, message?: ChatLine): string {
   return chatLineScrollIdentity(message) ?? String(index);
 }
 
+/** The entry id inside `JSON.stringify([entryId, role, slice])`, or undefined. */
+function scrollAnchorEntryId(value: string): string | undefined {
+  try {
+    const parsed: unknown = JSON.parse(value);
+    return Array.isArray(parsed) && typeof parsed[0] === "string" ? parsed[0] : undefined;
+  } catch {
+    return undefined;
+  }
+}
+
 function chatLineScrollIdentity(message?: ChatLine): string | undefined {
   if (message?.entryId === undefined || message.entryId === "") return undefined;
   // Page offsets count raw entries, whereas display indexes count normalized
@@ -841,6 +851,45 @@ export class ChatView extends LitElement {
       : `${this.sessionId}:${chatLineIdentity(group.endIndex, group.messages.at(-1)?.message)}`;
   }
 
+
+  /**
+   * Scroll to a durable transcript entry and mark it briefly.
+   *
+   * A routed anchor can point into a collapsed activity group: the row exists
+   * but its text does not, so any closed ancestor has to open first. Returns
+   * false when the transcript holds no anchor for that entry at all.
+   */
+  revealMessageEntry(entryId: string): boolean {
+    const anchor = this.findEntryAnchor(entryId);
+    if (anchor === undefined) return false;
+    let details = anchor.closest("details");
+    while (details !== null) {
+      details.open = true;
+      details = details.parentElement?.closest("details") ?? null;
+    }
+    // A live tail would snap the view back to the bottom on the next frame.
+    this.scrollFlows.pauseFollowing();
+    anchor.scrollIntoView({ block: "center" });
+    anchor.classList.add("routed-message-anchor");
+    window.setTimeout(() => { anchor.classList.remove("routed-message-anchor"); }, 2_000);
+    return true;
+  }
+
+  private findEntryAnchor(entryId: string): HTMLElement | undefined {
+    let fallback: HTMLElement | undefined;
+    for (const element of this.scrollAnchorElements()) {
+      const id = element.dataset["scrollAnchorId"];
+      if (id === undefined) continue;
+      const prefix = id.slice(0, 2);
+      // `m:` is the readable message slice; `e:` is the event slice of the same
+      // durable entry inside an activity group. `g:` anchors name a group.
+      if (prefix !== "m:" && prefix !== "e:") continue;
+      if (scrollAnchorEntryId(id.slice(2)) !== entryId) continue;
+      if (prefix === "m:") return element;
+      fallback ??= element;
+    }
+    return fallback;
+  }
 
   private groupAnchorKey(group: Extract<ChatGroup, { kind: "group" }>, live: boolean): string | undefined {
     // Historical groups can absorb earlier events; live groups grow at the end.

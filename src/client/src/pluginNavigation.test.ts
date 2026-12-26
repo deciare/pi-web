@@ -208,6 +208,49 @@ describe("resolvePluginNavigation", () => {
     });
   });
 
+  it("carries a message anchor into a complete destination", () => {
+    const destination = {
+      machineId: "url-machine", projectId: "project-1", workspaceId: "workspace-1",
+      sessionId: "session-2", messageEntryId: "entry-9",
+    };
+    expect(resolvePluginNavigation(destination as unknown as PluginNavigationDestination, undefined, current, currentQuery, defaultMachineId)).toEqual({
+      route: {
+        machineId: "url-machine", projectId: "project-1", workspaceId: "workspace-1",
+        sessionId: "session-2", messageEntryId: "entry-9", tool: undefined, view: undefined,
+      },
+      contributionQuery: {},
+    });
+  });
+
+  it("inherits an anchor in patch mode only while the session stays the same", () => {
+    const anchored = { ...current, messageEntryId: "entry-9" };
+    expect(resolvePluginNavigation({ tool: "terminal:workspace.terminal" }, { mode: "patch" }, anchored, currentQuery, defaultMachineId)).toEqual({
+      route: { ...anchored, tool: "terminal:workspace.terminal" },
+      contributionQuery: currentQuery,
+    });
+    expect(resolvePluginNavigation({ sessionId: "session-2" }, { mode: "patch" }, anchored, currentQuery, defaultMachineId).route).toMatchObject({
+      sessionId: "session-2", messageEntryId: undefined,
+    });
+    expect(resolvePluginNavigation({ messageEntryId: null } as unknown as PluginNavigationPatchDestination, { mode: "patch" }, anchored, currentQuery, defaultMachineId).route).toMatchObject({
+      messageEntryId: undefined,
+    });
+  });
+
+  it("rejects a non-string message anchor", () => {
+    for (const value of [42, false, {}, []]) {
+      expect(() => {
+        Reflect.apply(resolvePluginNavigation, undefined, [
+          { messageEntryId: value }, { mode: "patch" }, current, currentQuery, defaultMachineId,
+        ]);
+      }).toThrow(TypeError);
+      expect(() => {
+        Reflect.apply(resolvePluginNavigation, undefined, [
+          { messageEntryId: null }, undefined, current, currentQuery, defaultMachineId,
+        ]);
+      }).toThrow(TypeError);
+    }
+  });
+
   it("returns detached data without mutating any inputs or needing browser globals", () => {
     const tags = ["one", "two"];
     Object.freeze(tags);

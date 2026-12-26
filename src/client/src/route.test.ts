@@ -55,6 +55,29 @@ describe("route helpers", () => {
     });
   });
 
+  it("round-trips a message anchor with its session", () => {
+    installWindow("http://localhost/app?machine=remote&project=p1&workspace=w1&session=s1&message=e42");
+    const parsed = readRoute();
+    expect(parsed.messageEntryId).toBe("e42");
+    expect(resolveAppRoute(parsed, resolveWorkspacePanel).messageEntryId).toBe("e42");
+
+    const { replaced } = installWindow("http://localhost/app?project=p1&workspace=w1&session=s1");
+    writeRoute({ machineId: "remote", projectId: "p1", workspaceId: "w1", sessionId: "s1", messageEntryId: "e42", tool: undefined, view: undefined }, { replace: true });
+    const written = new URL(replaced[0] ?? "");
+    expect(written.searchParams.get("message")).toBe("e42");
+    expect(written.searchParams.get("session")).toBe("s1");
+
+    // A message without a session names nothing to open.
+    const orphan = installWindow("http://localhost/app?session=s1&message=e42");
+    writeRoute({ machineId: undefined, projectId: undefined, workspaceId: undefined, sessionId: undefined, messageEntryId: "e42", tool: undefined, view: undefined }, { replace: true });
+    expect(new URL(orphan.replaced[0] ?? "").searchParams.get("message")).toBeNull();
+
+    // Navigating to another session drops the anchor.
+    const next = installWindow("http://localhost/app?session=s1&message=e42");
+    writeRoute({ machineId: undefined, projectId: undefined, workspaceId: undefined, sessionId: "s2", messageEntryId: undefined, tool: undefined, view: undefined }, { replace: true });
+    expect(new URL(next.replaced[0] ?? "").searchParams.get("message")).toBeNull();
+  });
+
   it("ignores short tool names while retaining qualified ids for retryable plugin loads", () => {
     installWindow("http://localhost/app?tool=terminal&view=settings");
     expect(resolveAppRoute(readRoute(), resolveWorkspacePanel)).toMatchObject({ tool: undefined, view: undefined });
@@ -152,5 +175,27 @@ describe("route helpers", () => {
 
     expect(pushed).toEqual([]);
     expect(replaced).toEqual([]);
+  });
+});
+
+describe("writeRoute message anchors", () => {
+  it("keeps the anchor a rewrite does not name when the session stays", () => {
+    const browser = installWindow("http://localhost/app?project=p&workspace=w&session=s1&message=e10&view=chat");
+    writeRoute({ machineId: "local", projectId: "p", workspaceId: "w", sessionId: "s1", view: "chat", tool: undefined }, { replace: true });
+    // The preserved anchor makes the rewrite a no-op rather than a rewrite that
+    // drops it; any write at all would have published the URL without `message`.
+    expect([...browser.pushed, ...browser.replaced]).toEqual([]);
+  });
+
+  it("drops the anchor when the write names another session", () => {
+    const browser = installWindow("http://localhost/app?project=p&workspace=w&session=s1&message=e10&view=chat");
+    writeRoute({ machineId: "local", projectId: "p", workspaceId: "w", sessionId: "s2", view: "chat", tool: undefined }, { replace: true });
+    expect(browser.replaced.at(-1)).not.toContain("message=");
+  });
+
+  it("lets an explicit anchor replace the one in the URL", () => {
+    const browser = installWindow("http://localhost/app?project=p&workspace=w&session=s1&message=e10&view=chat");
+    writeRoute({ machineId: "local", projectId: "p", workspaceId: "w", sessionId: "s1", messageEntryId: "e20", view: "chat", tool: undefined }, { replace: true });
+    expect(browser.replaced.at(-1)).toContain("message=e20");
   });
 });

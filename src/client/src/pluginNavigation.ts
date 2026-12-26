@@ -33,11 +33,15 @@ export function resolvePluginNavigation(
   const projectChanged = machineChanged || projectId !== current.projectId;
   const workspaceId = inheritField(destination.workspaceId, projectChanged ? undefined : current.workspaceId);
   const workspaceChanged = projectChanged || workspaceId !== current.workspaceId;
+  const sessionId = inheritField(destination.sessionId, workspaceChanged ? undefined : current.sessionId);
+  const sessionChanged = workspaceChanged || sessionId !== current.sessionId;
   const route: ParsedAppRoute = {
     machineId,
     projectId,
     workspaceId,
-    sessionId: inheritField(destination.sessionId, workspaceChanged ? undefined : current.sessionId),
+    sessionId,
+    // An anchor names an entry inside one session; another session's anchor is meaningless.
+    messageEntryId: inheritField(messageEntryIdOf(destination), sessionChanged ? undefined : current.messageEntryId),
     tool: inheritField(destination.tool, machineChanged ? undefined : current.tool),
     view: inheritField(destination.view, patch ? current.view : undefined),
   };
@@ -95,6 +99,17 @@ function validateDestination(destination: unknown, patch: boolean): asserts dest
     && view !== "navigation" && view !== "chat" && view !== "workspace") {
     throw new TypeError("Navigation view must be navigation, chat, or workspace");
   }
+  // Our own optional field; the published destination type does not name it yet.
+  const messageEntryId = (destination as Record<string, unknown>)["messageEntryId"];
+  if (messageEntryId !== undefined && typeof messageEntryId !== "string" && !(patch && messageEntryId === null)) {
+    throw new TypeError(`Navigation messageEntryId must be a string${patch ? " or null" : ""}`);
+  }
+}
+
+/** The message anchor a destination names, if any. Unknown types are ignored rather than trusted. */
+function messageEntryIdOf(destination: PluginNavigationPatchDestination): string | null | undefined {
+  const value = (destination as Record<string, unknown>)["messageEntryId"];
+  return typeof value === "string" || value === null ? value : undefined;
 }
 
 function isRecord(value: unknown): value is Record<string, unknown> {
