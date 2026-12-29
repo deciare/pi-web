@@ -202,3 +202,35 @@ it("shows string arguments verbatim and skips an empty argument object", async (
   details = view.renderRoot.querySelector<HTMLDetailsElement>(".text-body");
   expect(details?.open).toBe(true);
 });
+
+it("keeps a multi-line command to one header line while Details holds the whole text", async () => {
+  const view = new ToolExecutionView();
+  const command = "python3 - <<'PY'\nprint('one')\nprint('two')\nPY";
+  view.execution = { type: "toolExecution", toolName: "bash", summary: command, args: { command }, status: "success", resultText: "one\ntwo" };
+  document.body.append(view);
+  await view.updateComplete;
+
+  const header = view.renderRoot.querySelector(".summary");
+  expect(header?.textContent).toBe("python3 - <<'PY' … +3 lines");
+  expect(header?.textContent).not.toContain("\n");
+  // The whole command stays reachable without expanding.
+  expect(header?.getAttribute("title")).toBe(command);
+
+  const details = view.renderRoot.querySelector<HTMLDetailsElement>(".text-body");
+  if (details === null) throw new Error("Expected text disclosure");
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+  await view.updateComplete;
+  expect(view.renderRoot.querySelector(".detail-target-value")?.textContent).toBe(command);
+});
+
+it("leaves a single-line command alone in the header", async () => {
+  const view = new ToolExecutionView();
+  const command = `printf '${"long ".repeat(60)}'`;
+  view.execution = { type: "toolExecution", toolName: "bash", summary: command, args: { command }, status: "success", resultText: "done" };
+  document.body.append(view);
+  await view.updateComplete;
+  const header = view.renderRoot.querySelector(".summary");
+  expect(header?.textContent).toBe(command);
+  expect(view.renderRoot.querySelector(".more-lines")).toBeNull();
+});

@@ -85,7 +85,8 @@ export class ToolExecutionView extends LitElement {
   private renderHeaderTarget(target: ToolTarget | undefined) {
     if (target === undefined) return null;
     const className = target.kind === "file" ? "path" : target.generated === true ? "summary generated-summary" : "summary";
-    return html`<span class=${className} title=${target.text} aria-label=${messages.t("targetDescription", { kind: target.kind, text: target.text })}>${target.text}</span>`;
+    const header = headerTextProjection(target.text);
+    return html`<span class=${className} title=${target.text} aria-label=${messages.t("targetDescription", { kind: target.kind, text: target.text })}>${header.text}${header.moreLines === 0 ? null : html` <span class="more-lines">${messages.t("moreLines", { count: header.moreLines })}</span>`}</span>`;
   }
 
   /**
@@ -191,6 +192,7 @@ export class ToolExecutionView extends LitElement {
     .path, .summary { display: block; flex: 1 1 auto; min-width: 0; max-width: 100%; overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; scrollbar-width: thin; white-space: pre; color: var(--pi-text); font: 13px var(--pi-mono, ui-monospace, SFMono-Regular, Menlo, Consolas, monospace); direction: ltr; text-align: left; unicode-bidi: isolate; }
     .summary { color: var(--pi-text-secondary); }
     .summary.generated-summary, .detail-target-value.generated-summary { direction: inherit; text-align: start; white-space: pre-wrap; overflow-wrap: anywhere; }
+    .more-lines { color: var(--pi-dim); }
     .tool-meta { flex: 0 1 auto; min-width: 0; overflow-wrap: anywhere; display: inline-flex; flex-wrap: wrap; align-items: baseline; gap: 8px; color: var(--pi-text-secondary); font-size: 12px; }
     .diff-stats { display: inline-flex; gap: 3px; direction: ltr; unicode-bidi: isolate; font-variant-numeric: tabular-nums; }
     .added, .diff .added { color: color-mix(in srgb, var(--pi-success) 65%, var(--pi-text) 35%); }
@@ -246,6 +248,18 @@ function toolTarget(execution: ToolExecutionPart, path: string | undefined): Too
 
 function pathFromArgs(args: unknown): string | undefined {
   return getString(args, "path") ?? getString(args, "file_path");
+}
+
+/**
+ * A header is one line by contract. A multi-line command — a heredoc, an inline script — would
+ * otherwise turn the card's heading into a page-long scroll box, so the header keeps the first
+ * line and reports how many it hid. The whole value stays in `title`, the accessible name and the
+ * expanded view, so nothing is lost, only deferred.
+ */
+function headerTextProjection(text: string): { text: string; moreLines: number } {
+  const lines = text.replace(/\s+$/u, "").split(/\r?\n/u);
+  if (lines.length <= 1) return { text, moreLines: 0 };
+  return { text: lines[0] ?? "", moreLines: lines.length - 1 };
 }
 
 /** Pretty-printed call arguments; `undefined` when there is nothing worth showing. */
