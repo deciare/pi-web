@@ -707,6 +707,7 @@ export type SessionNotificationClearReason =
   | "delete"
   | "restore"
   | "archive-reconcile"
+  | "move"
   | "replacement"
   | "initialization-failed"
   | "service-dispose";

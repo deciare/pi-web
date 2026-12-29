@@ -13,7 +13,11 @@ interface Entry {
   busy?: boolean;
 }
 
-const markerPath = (sessionFile: string): string => `${sessionFile}.pi-web-activity.json`;
+/**
+ * Sidecar path for one session file. Exported so a session move can carry the
+ * advisory marker with its transcript instead of orphaning it.
+ */
+export const sessionActivityMarkerPath = (sessionFile: string): string => `${sessionFile}.pi-web-activity.json`;
 const isMissing = (error: unknown): boolean =>
   typeof error === "object" && error !== null && "code" in error && error.code === "ENOENT";
 
@@ -51,9 +55,9 @@ export class SessionActivityMarker {
       state.activeElsewhere = marker !== undefined && marker.owner !== this.owner && now - marker.updatedAt <= 15_000;
       if (state.activeElsewhere) return;
       if (busy) {
-        await writeFile(markerPath(sessionFile), JSON.stringify({ owner: this.owner, updatedAt: now }));
+        await writeFile(sessionActivityMarkerPath(sessionFile), JSON.stringify({ owner: this.owner, updatedAt: now }));
       } else if (marker?.owner === this.owner) {
-        await unlink(markerPath(sessionFile));
+        await unlink(sessionActivityMarkerPath(sessionFile));
       }
     });
   }
@@ -71,7 +75,7 @@ export class SessionActivityMarker {
       delete entry.refreshedAt;
       delete entry.busy;
       if ((await this.readMarker(sessionFile))?.owner === this.owner) {
-        await unlink(markerPath(sessionFile));
+        await unlink(sessionActivityMarkerPath(sessionFile));
       }
     });
     await pending;
@@ -97,7 +101,7 @@ export class SessionActivityMarker {
   private async readMarker(sessionFile: string): Promise<Marker | undefined> {
     let text: string;
     try {
-      text = await readFile(markerPath(sessionFile), "utf8");
+      text = await readFile(sessionActivityMarkerPath(sessionFile), "utf8");
     } catch (error) {
       if (isMissing(error)) return undefined;
       throw error;

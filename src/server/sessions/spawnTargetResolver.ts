@@ -31,6 +31,15 @@ export interface SpawnTargetResolver {
    * canonical target cwd when allowed.
    */
   resolveSpawnTarget(spawningCwd: string, requestedCwd: string | undefined): Promise<SpawnTargetDecision>;
+  /**
+   * The canonical registered workspace path for `cwd`, or `undefined` when no
+   * registered project owns it.
+   *
+   * Unlike {@link resolveSpawnTarget}, this is not scoped to one project: it
+   * answers whether a path is a workspace at all, which is what a session move
+   * needs before it relocates a transcript somewhere the web UI could not see.
+   */
+  registeredWorkspace?(cwd: string): Promise<string | undefined>;
 }
 
 export type ProjectScopedSpawnTargetResolverDeps = ProjectWorkspaceCwdsDeps;
@@ -54,5 +63,10 @@ export class ProjectScopedSpawnTargetResolver implements SpawnTargetResolver {
     const match = allowedCwds.find((path) => cwdPathsEqual(path, target));
     if (match === undefined) return { allowed: false, reason: "out-of-project", allowedCwds };
     return { allowed: true, cwd: match };
+  }
+
+  async registeredWorkspace(cwd: string): Promise<string | undefined> {
+    const allowedCwds = await this.projectWorkspaces.forCwd(cwd);
+    return allowedCwds?.find((path) => cwdPathsEqual(path, cwd));
   }
 }

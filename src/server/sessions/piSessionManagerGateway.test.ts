@@ -741,6 +741,64 @@ describe("session listing canonicalization", () => {
   });
 });
 
+describe("moving a session between project stores", () => {
+  it("relocates the file and its activity sidecar and rewrites the header cwd", async () => {
+    const sourceDir = defaultPiSessionDir(cwd, agentDir);
+    const targetCwd = join(tempDir, "target-workspace");
+    const sourceFile = await writeNamedSessionFile(sourceDir, "session-move.jsonl", { id: "session-move", cwd });
+    await writeFile(`${sourceFile}.pi-web-activity.json`, JSON.stringify({ owner: "test-owner", updatedAt: 1 }), "utf8");
+    const gateway = createPiSessionManagerGateway(piProfileOptions());
+
+    const movedFile = await gateway.moveSessionFile!(sourceFile, targetCwd);
+
+    expect(movedFile).toBe(join(defaultPiSessionDir(targetCwd, agentDir), "session-move.jsonl"));
+    await expect(readSessionHeaderSummary(movedFile)).resolves.toMatchObject({ id: "session-move", cwd: targetCwd });
+    await expect(readFile(`${movedFile}.pi-web-activity.json`, "utf8")).resolves.toContain("test-owner");
+    await expect(readFile(sourceFile, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    await expect(readFile(`${sourceFile}.pi-web-activity.json`, "utf8")).rejects.toMatchObject({ code: "ENOENT" });
+    // The moved session is now listed under its new project and gone from the old one.
+    await expect(gateway.list(targetCwd)).resolves.toMatchObject([{ id: "session-move", cwd: targetCwd }]);
+    await expect(gateway.list(cwd)).resolves.toEqual([]);
+  });
+
+  it("refuses to overwrite an existing session file in the target store", async () => {
+    const sourceFile = await writeNamedSessionFile(defaultPiSessionDir(cwd, agentDir), "session-clash.jsonl", { id: "session-clash", cwd });
+    const targetDir = defaultPiSessionDir(join(tempDir, "target-workspace"), agentDir);
+    const existing = await writeNamedSessionFile(targetDir, "session-clash.jsonl", { id: "session-clash", cwd: join(tempDir, "target-workspace") });
+    const gateway = createPiSessionManagerGateway(piProfileOptions());
+
+    await expect(gateway.moveSessionFile!(sourceFile, join(tempDir, "target-workspace")))
+      .rejects.toThrow(new RegExp(`A session file already exists at ${existing.replace(/[.*+?^${}()|[\]\\]/g, "\\$&")}`));
+    await expect(readFile(sourceFile, "utf8")).resolves.toContain("session-clash");
+  });
+
+  it("names the session files that record a given file as their parent", async () => {
+    const store = defaultPiSessionDir(cwd, agentDir);
+    const parentFile = await writeNamedSessionFile(store, "parent.jsonl", { id: "parent", cwd });
+    await writeNamedSessionFile(store, "child.jsonl", { id: "child", cwd, parentSession: parentFile });
+    await writeNamedSessionFile(store, "unrelated.jsonl", { id: "unrelated", cwd });
+    const gateway = createPiSessionManagerGateway(piProfileOptions());
+
+    await expect(gateway.childSessionFiles!(cwd, parentFile)).resolves.toEqual([join(store, "child.jsonl")]);
+  });
+
+  it("re-points a child header at the parent's new path and leaves other parents alone", async () => {
+    const store = defaultPiSessionDir(cwd, agentDir);
+    const parentFile = await writeNamedSessionFile(store, "parent.jsonl", { id: "parent", cwd });
+    const childFile = await writeNamedSessionFile(store, "child.jsonl", { id: "child", cwd, parentSession: parentFile });
+    const unrelatedParent = await writeNamedSessionFile(store, "other-parent.jsonl", { id: "other-parent", cwd });
+    const otherChild = await writeNamedSessionFile(store, "other-child.jsonl", { id: "other-child", cwd, parentSession: unrelatedParent });
+    const gateway = createPiSessionManagerGateway(piProfileOptions());
+    const movedParent = join(defaultPiSessionDir(join(tempDir, "target-workspace"), agentDir), "parent.jsonl");
+
+    await gateway.reparentSession!(childFile, parentFile, movedParent);
+    await gateway.reparentSession!(otherChild, parentFile, movedParent);
+
+    await expect(readSessionHeaderSummary(childFile)).resolves.toMatchObject({ id: "child", cwd, parentSession: movedParent });
+    await expect(readSessionHeaderSummary(otherChild)).resolves.toMatchObject({ parentSession: unrelatedParent });
+  });
+});
+
 function piProfileOptions(env: NodeJS.ProcessEnv = {}) {
   return { agentDir, env };
 }

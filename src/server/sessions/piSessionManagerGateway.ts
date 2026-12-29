@@ -1,6 +1,6 @@
 import { constants } from "node:buffer";
-import type { Dirent, Stats } from "node:fs";
-import { open, readdir, stat } from "node:fs/promises";
+import { constants as fsConstants, type Dirent, type Stats } from "node:fs";
+import { copyFile, mkdir, open, readdir, rename, stat, unlink } from "node:fs/promises";
 import { homedir } from "node:os";
 import { basename, dirname, isAbsolute, join, resolve } from "node:path";
 import { StringDecoder } from "node:string_decoder";
@@ -9,8 +9,9 @@ import { AGENT_SESSION_DIR_ENV_KEYS } from "../../config.js";
 import { canonicalizeStoredCwd, cwdPathsEqual } from "../workingDirectory.js";
 import { isNodeErrorWithCode } from "../workspaces/pathSafety.js";
 import { readSessionHeaderSummary, type SessionHeaderReader } from "./sessionFileHeader.js";
-import { tryParseEntry } from "./sessionFileFormat.js";
+import { tryParseEntry, isRecord } from "./sessionFileFormat.js";
 import { SessionSummaryScanner } from "./sessionSummaryScanner.js";
+import { sessionActivityMarkerPath } from "./sessionActivityMarker.js";
 import { TranscriptBranchCache, type TranscriptBranchSnapshot } from "./transcriptBranchCache.js";
 import type { PiSessionListEntry, PiSessionManager, PiSessionManagerGateway, ResolvedSessionFile } from "./piSessionService.js";
 
@@ -130,6 +131,47 @@ class SettingsAwarePiSessionManagerGateway implements PiSessionManagerGateway {
     this.summaryScanner.invalidate(sessionFile);
   }
 
+  async moveSessionFile(sessionFile: string, targetCwd: string): Promise<string> {
+    const targetDir = this.resolver.resolve(targetCwd).sessionDir;
+    await mkdir(targetDir, { recursive: true });
+    const targetFile = join(targetDir, basename(sessionFile));
+    if (cwdPathsEqual(targetFile, sessionFile)) return sessionFile;
+    if (await statIfPresent(targetFile) !== undefined) {
+      throw new Error(`A session file already exists at ${targetFile}`);
+    }
+    try {
+      await rename(sessionFile, targetFile);
+    } catch (error: unknown) {
+      // A configured session store can sit on another device, where rename is
+      // not atomic across the boundary; copy-then-unlink keeps the move usable.
+      if (!isNodeErrorWithCode(error, "EXDEV")) throw error;
+      await copyFile(sessionFile, targetFile, fsConstants.COPYFILE_EXCL);
+      await unlink(sessionFile);
+    }
+    const sidecar = sessionActivityMarkerPath(sessionFile);
+    if (await statIfPresent(sidecar) !== undefined) {
+      await rename(sidecar, sessionActivityMarkerPath(targetFile)).catch(() => undefined);
+    }
+    await rewriteSessionCwd(targetFile, targetCwd);
+    return targetFile;
+  }
+
+  async childSessionFiles(cwd: string, sessionFile: string): Promise<string[]> {
+    const summaries = await this.summaryScanner.scanSessionSummariesInDir(this.resolver.resolve(cwd).sessionDir);
+    return summaries
+      .filter((summary) => summary.parentSessionPath !== undefined && cwdPathsEqual(summary.parentSessionPath, sessionFile))
+      .map((summary) => summary.path);
+  }
+
+  async reparentSession(sessionFile: string, previousParentSession: string, parentSession: string): Promise<void> {
+    await rewriteSessionHeader(sessionFile, (header) => {
+      const recorded = header["parentSession"];
+      if (typeof recorded !== "string" || !cwdPathsEqual(recorded, previousParentSession)) return false;
+      header["parentSession"] = parentSession;
+      return true;
+    });
+  }
+
   create(cwd: string, options?: { parentSession?: string }): PiSessionManager {
     const resolution = this.resolver.resolve(cwd);
     return SessionManager.create(cwd, resolution.sessionDir, options?.parentSession === undefined ? undefined : { parentSession: options.parentSession });
@@ -208,6 +250,88 @@ class SettingsAwarePiSessionManagerGateway implements PiSessionManagerGateway {
 
   open(path: string): PiSessionManager {
     return SessionManager.open(path, dirname(path));
+  }
+}
+
+/**
+ * Rewrite the `cwd` field of a persisted session header in place.
+ *
+ * The rest of the file is left byte-identical and the inode is kept, matching
+ * Pi's rule that a header is written once. A same-size rewrite is invisible to
+ * the summary memo's identity + size check, so the caller invalidates the old
+ * path explicitly.
+ */
+async function rewriteSessionCwd(sessionFile: string, cwd: string): Promise<void> {
+  await rewriteSessionHeader(sessionFile, (header) => {
+    if (header["cwd"] === cwd) return false;
+    header["cwd"] = cwd;
+    return true;
+  });
+}
+
+/**
+ * Apply one mutation to a session file's header line, writing only when the
+ * mutation reports a change. The transcript after the first line is copied
+ * byte for byte in chunks, so transcripts too large for one string still move.
+ */
+async function rewriteSessionHeader(sessionFile: string, mutate: (header: Record<string, unknown>) => boolean): Promise<void> {
+  const tempFile = `${sessionFile}.header-rewrite`;
+  const handle = await open(sessionFile, "r");
+  try {
+    const chunks: Buffer[] = [];
+    let position = 0;
+    let restStart: number | undefined;
+    for (;;) {
+      const chunk = Buffer.allocUnsafe(64 * 1024);
+      const { bytesRead } = await handle.read(chunk, 0, chunk.length, position);
+      if (bytesRead === 0) break;
+      const slice = chunk.subarray(0, bytesRead);
+      const newlineAt = slice.indexOf(0x0a);
+      if (newlineAt !== -1) {
+        chunks.push(slice.subarray(0, newlineAt));
+        position += newlineAt + 1;
+        restStart = position;
+        break;
+      }
+      chunks.push(slice);
+      position += bytesRead;
+    }
+    const header: unknown = JSON.parse(Buffer.concat(chunks).toString("utf8"));
+    if (!isRecord(header) || header["type"] !== "session") throw new Error("Invalid session file header");
+    if (!mutate(header)) return;
+    const out = await open(tempFile, "w");
+    try {
+      const headerLine = Buffer.from(JSON.stringify(header), "utf8");
+      await out.write(headerLine);
+      if (restStart !== undefined) {
+        await out.write(Buffer.from("\n"));
+        const buffer = Buffer.allocUnsafe(1024 * 1024);
+        let offset = restStart;
+        for (;;) {
+          const { bytesRead } = await handle.read(buffer, 0, buffer.length, offset);
+          if (bytesRead === 0) break;
+          let written = 0;
+          while (written < bytesRead) {
+            const result = await out.write(buffer, written, bytesRead - written);
+            written += result.bytesWritten;
+          }
+          offset += bytesRead;
+        }
+      }
+    } catch (error) {
+      await out.close().catch(() => undefined);
+      await unlink(tempFile).catch(() => undefined);
+      throw error;
+    }
+    await out.close();
+  } finally {
+    await handle.close();
+  }
+  try {
+    await rename(tempFile, sessionFile);
+  } catch (error) {
+    await unlink(tempFile).catch(() => undefined);
+    throw error;
   }
 }
 
