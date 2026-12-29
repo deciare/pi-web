@@ -17,7 +17,7 @@ function locator(answers: Record<string, SessionLocation | "unreachable" | "pend
   };
 }
 
-const inWorkspace = (projectId: string): SessionLocation => ({ sessionId: "s1", projectId, workspaceId: "w1" });
+const inWorkspace = (projectId: string): SessionLocation => ({ sessionId: "s1", cwd: "/repo/w1", projectId, workspaceId: "w1" });
 
 describe("session-only links", () => {
   it("applies only to links that name a session without its workspace", () => {

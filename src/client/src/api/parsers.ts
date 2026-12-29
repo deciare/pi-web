@@ -311,7 +311,14 @@ function parseSessionUiMetadata(value: unknown): NonNullable<SessionInfo["metada
 
 export function parseSessionLocation(value: unknown): SessionLocation {
   const record = requireRecord(value);
-  return { sessionId: requireString(record, "sessionId"), projectId: requireString(record, "projectId"), workspaceId: requireString(record, "workspaceId") };
+  const projectId = optionalString(record, "projectId");
+  const workspaceId = optionalString(record, "workspaceId");
+  return {
+    sessionId: requireString(record, "sessionId"),
+    cwd: requireString(record, "cwd"),
+    ...(projectId === undefined ? {} : { projectId }),
+    ...(workspaceId === undefined ? {} : { workspaceId }),
+  };
 }
 
 export function parseSessionInfo(value: unknown): SessionInfo {

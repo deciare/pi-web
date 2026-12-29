@@ -962,6 +962,9 @@ export class PiWebApp extends LitElement {
       case "workspace":
         writeRoute({ ...route, machineId: resolution.machineId, projectId: resolution.projectId, workspaceId: resolution.workspaceId }, { replace: true });
         return undefined;
+      case "session":
+        writeRoute({ ...route, machineId: resolution.machineId }, { replace: true });
+        return undefined;
       case "not-found": {
         const machines = resolution.uncheckedMachineIds.map(machineName).join(", ");
         return () => routeFeedback.t("sessionNotFound", { id: sessionId, machines, hasUnchecked: machines === "" ? "no" : "yes" });

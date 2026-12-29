@@ -1234,6 +1234,12 @@ export interface PiSessionServiceDependencies {
   logger?: PiSessionLogger;
   /** Authoritative daemon-owned pins; required when cleanup requests skipPinned. */
   sessionPins?: { pinnedSessionIds(): Promise<string[]> };
+  /**
+   * Drops daemon-owned navigation state (folder placement, pin) for sessions
+   * that left the visible catalog. Best effort: a failure is logged and never
+   * fails the archive or delete that already succeeded.
+   */
+  onSessionsRemoved?: (sessionIds: readonly string[]) => void | Promise<void>;
   /** Clock seam for cleanup planning tests. */
   now?: () => Date;
   /** Daemon-lifetime notification state, injected by sessiond in production. */
@@ -1389,6 +1395,7 @@ export class PiSessionService implements SessionRouteService {
   private readonly catalogRefreshStatus: CatalogRefreshStatus | undefined;
   private readonly config: Pick<PiWebConfigService, "read"> | undefined;
   private readonly sessionPins: PiSessionServiceDependencies["sessionPins"];
+  private readonly onSessionsRemoved: PiSessionServiceDependencies["onSessionsRemoved"];
   private readonly unreadPublicationRetryInitialMs: number;
   private readonly onUnreadChanged: ((hasNewCompletion: boolean) => void) | undefined;
   private readonly pendingUnreadMutations: SessionUnreadMutation[] = [];
@@ -1403,6 +1410,7 @@ export class PiSessionService implements SessionRouteService {
     this.archiveStore = deps.archiveStore ?? new SessionArchiveStore();
     this.onSessionArchived = deps.onSessionArchived;
     this.sessionPins = deps.sessionPins;
+    this.onSessionsRemoved = deps.onSessionsRemoved;
     this.agentDir = deps.agentDir;
     this.sessionManager = deps.sessionManager;
     this.modelRuntime = deps.modelRuntime;
@@ -1684,6 +1692,11 @@ export class PiSessionService implements SessionRouteService {
       if (archived.has(session.id) || this.active.has(session.id)) continue;
       this.workspaceActivity?.applySessionIntervention(session.cwd, session.id, session.interventionRequired === true);
     }
+  }
+
+  /** Ids and cwds of every session file the daemon knows, for session-only links. */
+  async listAllSessionRefs(): Promise<readonly { id: string; cwd: string }[]> {
+    return (await this.sessionManager.listAll()).map(({ id, cwd }) => ({ id, cwd }));
   }
 
   async list(cwd: string): Promise<ClientSession[]> {
@@ -3958,6 +3971,7 @@ export class PiSessionService implements SessionRouteService {
         await this.archiveStore.archive(archiveInput);
         this.workspaceActivity?.removeSession(archiveInput.sessionId, archiveInput.cwd);
         await this.forgetUnreadSessions([archiveInput]);
+        await this.pruneNavigationState([archiveInput.sessionId]);
       },
     );
   }
@@ -4137,6 +4151,7 @@ export class PiSessionService implements SessionRouteService {
           await this.forgetUnreadSessions(targets.map((target) => ({ sessionId: target.id, cwd: target.cwd })));
         },
       );
+      await this.pruneNavigationState(targets.map((target) => target.id));
       return {
         archived: true,
         sessionIds: archiveInputs.map((input) => input.sessionId),
@@ -4570,7 +4585,18 @@ export class PiSessionService implements SessionRouteService {
       for (const item of result.successes) this.workspaceActivity?.removeSession(item.sessionId, item.cwd);
       await this.forgetUnreadSessions(result.successes);
     });
+    if (result.successes.length > 0) await this.pruneNavigationState(result.successes.map((item) => item.sessionId));
     return result;
+  }
+
+  /** Navigation metadata is secondary state: never let its cleanup fail a completed mutation. */
+  private async pruneNavigationState(sessionIds: readonly string[]): Promise<void> {
+    if (this.onSessionsRemoved === undefined) return;
+    try {
+      await this.onSessionsRemoved(sessionIds);
+    } catch (error) {
+      this.logger.info({ err: error, sessionIds }, "could not prune navigation state for removed sessions");
+    }
   }
 
   private async archiveStoreArchiveMany(inputs: readonly ArchiveSessionInput[]): Promise<ArchivedSessionRecord[]> {

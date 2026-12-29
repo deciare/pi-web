@@ -9,6 +9,8 @@ export type SessionLocator = (sessionId: string, machineId: string, signal: Abor
 
 export type SessionLinkResolution =
   | { kind: "workspace"; machineId: string; projectId: string; workspaceId: string }
+  /** The session is real but its cwd belongs to no open project; the link still opens it. */
+  | { kind: "session"; machineId: string }
   | { kind: "not-found"; uncheckedMachineIds: readonly string[] };
 
 /**
@@ -48,7 +50,11 @@ export async function resolveSessionLink(sessionId: string, machineIds: readonly
     for (const lookup of lookups) {
       const { machineId, location, checked } = await lookup;
       if (!checked) uncheckedMachineIds.push(machineId);
-      else if (location !== undefined) return { kind: "workspace", machineId, projectId: location.projectId, workspaceId: location.workspaceId };
+      else if (location !== undefined) {
+        return location.projectId === undefined || location.workspaceId === undefined
+          ? { kind: "session", machineId }
+          : { kind: "workspace", machineId, projectId: location.projectId, workspaceId: location.workspaceId };
+      }
     }
   } finally {
     controller.abort();

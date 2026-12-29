@@ -32,6 +32,8 @@ import { ProjectLifecycleService } from "./projects/projectLifecycleService.js";
 import { registerProjectMutationRoutes } from "./sessiond/projectMutationRoutes.js";
 import { ProjectStore, projectStorePath } from "./storage/projectStore.js";
 import { SessionPinStore, sessionPinStorePath } from "./storage/sessionPinStore.js";
+import { SessionFolderStore, sessionFolderStorePath } from "./storage/sessionFolderStore.js";
+import { registerNavigationTreeRoutes } from "./navigationTreeRoutes.js";
 import { navigationPreferenceStorePath } from "./storage/navigationPreferenceStore.js";
 import { registerSessionPinRoutes } from "./navigationPreferenceRoutes.js";
 import { PI_WEB_HOST_SESSION_LIFECYCLE_CAPABILITY, PI_WEB_HOST_SESSION_LIFECYCLE_V2_CAPABILITY } from "../shared/pluginSessionLifecycleTypes.js";
@@ -262,10 +264,11 @@ async function createSessionDaemonRuntime() {
   let sessionsForFailedConstruction: PiSessionService | undefined;
   let projectLifecycleForFailedConstruction: ProjectLifecycleService | undefined;
   try {
+    const folders = new SessionFolderStore(sessionFolderStorePath(daemonEnvironment));
     const pins = new SessionPinStore(
       sessionPinStorePath(daemonEnvironment),
       navigationPreferenceStorePath(daemonEnvironment),
-      (scope, revision) => { eventHub.publishRealtime({ type: "session-pins.changed", ...scope, revision }); },
+      () => { eventHub.publishRealtime({ type: "navigation.changed" }); },
     );
     // Import before plugin activation; web/API must already have relinquished pin writes.
     await pins.pinnedSessionIds();
@@ -364,12 +367,21 @@ async function createSessionDaemonRuntime() {
       const owner = (await statusAttribution.attribute([cwd])).get(cwd);
       if (owner !== undefined) workspaceChanges.notify(owner.projectId);
     };
+    const archiveStore = createConfiguredSessionArchiveStore(daemonEnvironment, config, app.log);
+    const sessionManager = createPiSessionManagerGateway({
+      agentDir: activeAgentProfile.dir,
+      env: daemonEnvironment,
+    });
     const sessions = new PiSessionService(eventHub, sessionServiceDependencies({
       modelRuntime: auth.runtime,
       sessionEvents,
       agentDir: activeAgentProfile.dir,
-      archiveStore: createConfiguredSessionArchiveStore(daemonEnvironment, config, app.log),
+      archiveStore,
       sessionPins: pins,
+      onSessionsRemoved: async (sessionIds) => {
+        await Promise.all([folders.removeSessions(sessionIds), pins.removeSessions(sessionIds)]);
+        eventHub.publishRealtime({ type: "navigation.changed" });
+      },
       workspaceActivity,
       logger: app.log,
       ...(spawnTargets === undefined ? {} : { spawnTargets }),
@@ -406,10 +418,7 @@ async function createSessionDaemonRuntime() {
       catalogRefreshStatus: catalogRefresher,
       onSessionArchived: notifySessionCatalogChanged,
       onSessionRuntimeEvicted: notifySessionCatalogChanged,
-      sessionManager: createPiSessionManagerGateway({
-        agentDir: activeAgentProfile.dir,
-        env: daemonEnvironment,
-      }),
+      sessionManager,
     }));
     sessionsForFailedConstruction = sessions;
     await sessions.restoreInterventionState();
@@ -498,7 +507,7 @@ async function createSessionDaemonRuntime() {
       await stateOwnership.release();
     };
     projectLifecycle.scheduleCleanup(); // One delayed pass for existing persisted unread, if any.
-    return { eventHub, machineStatus, statusAttribution, workspaceChanges, projectLifecycle, auth, sessions, pins, serverNotices, unreadStore, activeAgentProfile, runtimeComponent, catalogRefresher, serverPlugins, projects, workspaceProviders, pluginBackends, workspaceProviderRuntime, workspaceRemovals, shutdown };
+    return { eventHub, machineStatus, statusAttribution, workspaceChanges, projectLifecycle, auth, sessions, pins, folders, archiveStore, sessionManager, serverNotices, unreadStore, activeAgentProfile, runtimeComponent, catalogRefresher, serverPlugins, projects, workspaceProviders, pluginBackends, workspaceProviderRuntime, workspaceRemovals, shutdown };
   } catch (error) {
     await projectLifecycleForFailedConstruction?.closeAll();
     try {
@@ -515,8 +524,17 @@ async function createSessionDaemonRuntime() {
   }
 }
 
-function registerSessionDaemonRoutes({ eventHub, machineStatus, statusAttribution, workspaceChanges, projectLifecycle, auth, sessions, pins, serverNotices, runtimeComponent, projects, workspaceProviders, pluginBackends, workspaceProviderRuntime, workspaceRemovals, serverPlugins }: SessionDaemonRuntime): void {
+function registerSessionDaemonRoutes({ eventHub, machineStatus, statusAttribution, workspaceChanges, projectLifecycle, auth, sessions, pins, folders, archiveStore, sessionManager, serverNotices, runtimeComponent, projects, workspaceProviders, pluginBackends, workspaceProviderRuntime, workspaceRemovals, serverPlugins }: SessionDaemonRuntime): void {
   registerProjectMutationRoutes(app, projectLifecycle, piWebConfigEnforcedSettings(daemonEnvironment)[DEFAULT_WORKTREE_FOLDER_SETTING]);
+  registerNavigationTreeRoutes(app, {
+    folders,
+    pins,
+    sessions: sessionManager,
+    archives: archiveStore,
+    attribution: statusAttribution,
+    logger: app.log,
+    onChanged: () => { eventHub.publishRealtime({ type: "navigation.changed" }); },
+  });
   registerPluginCatalogRoutes(app, { projects, workspaces: workspaceProviders, sessions, pins });
   registerPluginSessionLifecycleRoutes(app, {
     projects, workspaces: workspaceProviders, sessions, pins,
@@ -528,7 +546,13 @@ function registerSessionDaemonRoutes({ eventHub, machineStatus, statusAttributio
   registerAuthRoutes(app, auth);
   registerMcpAuthRoutes(app, sessions);
   registerSessionRoutes(app, sessions, eventHub);
-  registerSessionLocationRoutes(app, { sessions, workspaces: statusAttribution });
+  registerSessionLocationRoutes(app, {
+    sessions: {
+      findSession: (sessionId, workspaceCwds) => sessions.findSession(sessionId, workspaceCwds),
+      listAll: () => sessions.listAllSessionRefs(),
+    },
+    workspaces: statusAttribution,
+  });
   registerWorkspaceCatalogRoutes(app, {
     projects,
     workspaces: workspaceProviders,

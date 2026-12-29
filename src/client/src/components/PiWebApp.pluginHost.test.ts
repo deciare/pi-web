@@ -1536,7 +1536,7 @@ describe("PiWebApp plugin host", () => {
   });
 
   it.each([
-    ["in a project", { status: 200, body: { sessionId: "s1", projectId: "project-1", workspaceId: "workspace-1" } }],
+    ["in a project", { status: 200, body: { sessionId: "s1", cwd: "/repo", projectId: "project-1", workspaceId: "workspace-1" } }],
     ["unknown", { status: 404, body: { error: "Session not found" } }],
   ] as const)("expands a session-only link when the session is %s", async (scenario, location) => {
     const browser = installBrowserWindow("http://localhost/app?session=s1&view=chat");
