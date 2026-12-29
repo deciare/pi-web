@@ -186,6 +186,27 @@ describe("PiWebApp session unread wiring", () => {
     expect(fetchMock).not.toHaveBeenCalled();
   });
 
+  it("shows unread indicators for sessions outside the selected workspace", () => {
+    const fetchMock = stubJsonFetch({ catalogId: "catalog-a", catalogRevision: 2, sessions: [] });
+    const app = createApp();
+    enableUnread(app);
+    const foreground = session("foreground");
+    const elsewhere = { ...session("elsewhere"), cwd: "/other-workspace" };
+    setAppState(app, { ...initialAppState(), sessions: [foreground], selectedSession: foreground, mainView: "chat" });
+    Reflect.set(app, "navigationTree", {
+      revision: 1,
+      folders: [],
+      placements: {},
+      sessionIds: [],
+      sessions: [foreground, elsewhere],
+    });
+
+    handleRealtimeEvent(app, unreadEvent(1, unreadSummary(elsewhere, 1), elsewhere));
+
+    expect([...navigationUnreadSessionIds(app)]).toEqual([elsewhere.id]);
+    expect(fetchMock).not.toHaveBeenCalled();
+  });
+
   it("applies another client's authoritative clear without issuing a redundant acknowledgement", () => {
     const fetchMock = stubJsonFetch({ catalogId: "catalog-a", catalogRevision: 2, sessions: [] });
     const app = createApp();

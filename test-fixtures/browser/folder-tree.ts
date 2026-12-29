@@ -4,6 +4,7 @@ import type { NavigationTreeSession, NavigationTreeSnapshot } from "../../src/sh
 import type { Machine } from "../../src/client/src/api";
 import type { WorkspaceLabelItem } from "../../src/client/src/plugins/types";
 import { machineStatusSnapshot } from "../../src/client/src/machineStatus.testSupport";
+import { CORE_STATUS_FLAGS } from "../../src/shared/machineStatus";
 
 // Real component, deterministic local data; no app runtime or session daemon.
 pluginStyles.registerRoot(document);
@@ -24,7 +25,13 @@ panel.machines = [machine];
 panel.selectedMachine = machine;
 panel.projects = [project];
 panel.selectedProject = project;
-panel.machineStatusSnapshots = { local: machineStatusSnapshot({ projects: { [project.id]: { "core:terminal": true } } }) };
+panel.machineStatusSnapshots = { local: machineStatusSnapshot({
+  projects: { [project.id]: { "core:terminal": true } },
+  sessions: {
+    s2: { [CORE_STATUS_FLAGS.working]: true },
+    s3: { [CORE_STATUS_FLAGS.interventionRequired]: true },
+  },
+}) };
 panel.workspaces = [
   { id: "w1", projectId: project.id, label: "house/v1.202611.1", path: "/data/home/src/pi-web", isMain: true, effectiveConfig: {} },
   { id: "w2", projectId: project.id, label: "topic", path: "/data/home/src/pi-web/topic", isMain: false, effectiveConfig: {} },
@@ -65,6 +72,7 @@ panel.navigationTree = tree;
 const selectedSession = sessions[0];
 if (selectedSession === undefined) throw new Error("Missing session fixture");
 panel.selectedSession = selectedSession;
+panel.unreadSessionIds = new Set(["s1"]);
 panel.collapsible = true;
 panel.canStartSession = true;
 panel.onSelectSession = (session) => { document.body.dataset["selected"] = session.id; };

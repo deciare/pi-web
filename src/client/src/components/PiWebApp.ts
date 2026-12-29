@@ -843,7 +843,10 @@ export class PiWebApp extends LitElement {
   }
 
   private syncUnreadSessionIds(): void {
-    const next = this.sessionUnread.unreadSessionIds(selectedMachineId(this.state), this.state.sessions);
+    // The unread catalog is machine-wide, but state.sessions holds only the
+    // selected workspace's sessions. Match against the navigation tree's rows
+    // too so unread indicators work for every session the tree can show.
+    const next = this.sessionUnread.unreadSessionIds(selectedMachineId(this.state), this.navigationTreeInput().sessions);
     if (!sameStringSet(next, this.unreadSessionIds)) this.unreadSessionIds = next;
   }
 
@@ -3117,6 +3120,7 @@ export class PiWebApp extends LitElement {
       this.navigationTree = tree;
       this.pruneTransientSessions(tree);
       this.adoptCachedTransientSessions(tree);
+      this.syncUnreadSessionIds();
     } catch (error) {
       if (seq !== this.navigationTreeSeq || selectedMachineId(this.state) !== machineId) return;
       // An older remote daemon answers 404. Keep the flat selected-workspace
@@ -3132,6 +3136,7 @@ export class PiWebApp extends LitElement {
     this.navigationTreeSeq += 1;
     this.navigationTree = undefined;
     this.navigationTreeLoading = false;
+    this.syncUnreadSessionIds();
   }
 
   private async findNavigationTreeSession(sessionId: string): Promise<NavigationTreeSession | undefined> {
