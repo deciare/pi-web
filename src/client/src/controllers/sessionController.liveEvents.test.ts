@@ -80,6 +80,27 @@ describe("SessionController live events", () => {
     expect(state.activity?.phase).toBe("idle");
   });
 
+  it("ignores a repeated activity report that differs only in its timestamp", () => {
+    const setStateCalls: Partial<AppState>[] = [];
+    let state: AppState = { ...initialAppState(), selectedSession: oldSession, sessions: [oldSession] };
+    const controller = new SessionController(
+      () => state,
+      (patch) => { setStateCalls.push(patch); state = { ...state, ...patch }; },
+      () => undefined,
+      undefined,
+      { socket: new FakeSocket() },
+    );
+
+    controller.applyGlobalEvent({ type: "activity.update", activity: { sessionId: oldSession.id, phase: "active", label: "receiving response", at: "t1" } });
+    controller.flushPendingUpdates();
+    expect(setStateCalls).toHaveLength(1);
+
+    controller.applyGlobalEvent({ type: "activity.update", activity: { sessionId: oldSession.id, phase: "active", label: "receiving response", at: "t2" } });
+    controller.flushPendingUpdates();
+    expect(setStateCalls).toHaveLength(1);
+    expect(state.sessionActivities[oldSession.id]?.at).toBe("t1");
+  });
+
   it("coalesces status updates delivered over the per-session socket until the frame is flushed", async () => {
     const socket = new EmitSocket();
     let state: AppState = { ...initialAppState(), selectedWorkspace: workspace, selectedSession: oldSession, sessions: [oldSession] };

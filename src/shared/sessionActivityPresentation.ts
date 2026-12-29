@@ -66,6 +66,15 @@ export function parseRuntimeActivityPresentation(value: unknown): RuntimeActivit
   return { kind, ...(detailKind === undefined ? {} : { detailKind }) };
 }
 
+
+/** Whether two activities convey the same presentation. `at` is not part of it. */
+export function sameRuntimeActivityPresentation(a: RuntimeActivityPresentation | undefined, b: RuntimeActivityPresentation | undefined): boolean {
+  if (a === undefined || b === undefined) return a === b;
+  if (a.kind !== b.kind) return false;
+  return ("value" in a ? a.value : undefined) === ("value" in b ? b.value : undefined)
+    && ("detailKind" in a ? a.detailKind : undefined) === ("detailKind" in b ? b.detailKind : undefined);
+}
+
 export function runtimeActivityFallbackLabel(presentation: RuntimeActivityPresentation): string {
   if (presentation.kind === "model") return `model: ${presentation.value}`;
   if (presentation.kind === "thinking") return `thinking: ${presentation.value}`;

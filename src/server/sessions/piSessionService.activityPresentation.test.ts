@@ -43,6 +43,23 @@ describe("runtime activity presentation", () => {
     } finally { await f.service.dispose(); }
   });
 
+  it("does not republish an unchanged activity for each streamed update", async () => {
+    const f = await fixture();
+    try {
+      f.fake.emit({ type: "message_start", message: { role: "assistant", content: [] } });
+      f.fake.emit({ type: "message_update", message: { role: "assistant", content: [] }, assistantMessageEvent: { type: "text_delta", delta: "a" } });
+      const published = f.activities().length;
+      f.fake.emit({ type: "message_update", message: { role: "assistant", content: [] }, assistantMessageEvent: { type: "text_delta", delta: "b" } });
+      f.fake.emit({ type: "message_update", message: { role: "assistant", content: [] }, assistantMessageEvent: { type: "text_delta", delta: "c" } });
+      expect(f.activities()).toHaveLength(published);
+      f.fake.emit({ type: "tool_execution_start", toolName: "bash" });
+      const withTool = f.activities().length;
+      f.fake.emit({ type: "tool_execution_update", toolCallId: "call", toolName: "bash", partialResult: { content: [] } });
+      f.fake.emit({ type: "tool_execution_update", toolCallId: "call", toolName: "bash", partialResult: { content: [] } });
+      expect(f.activities()).toHaveLength(withTool);
+    } finally { await f.service.dispose(); }
+  });
+
   it("keeps a running tool presented while that tool streams output", async () => {
     const f = await fixture();
     try {

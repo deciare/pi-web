@@ -18,7 +18,7 @@ import { isShellInput } from "../inputModes";
 import { fileCompletionInsertText } from "../promptCompletions";
 import { SessionSocket, type GlobalSessionEvent, type SessionConnectionState, type SessionUiEvent } from "../sessionSocket";
 import { isArchivableSessionInfo, isTransientNewSessionInfo } from "../sessionPersistence";
-import { isSessionActive } from "../../../shared/activity";
+import { isSessionActive, sameActivityDescription } from "../../../shared/activity";
 import type { PromptAttachmentDelivery, SessionNotificationInboxEvent, SessionStartupProgressEvent } from "../../../shared/apiTypes";
 import { InMemorySessionSelectionMemory, markSessionArchived, markSessionsArchived, selectPreferredSession, selectionAfterArchivingSession, selectionAfterArchivingSessions, shouldDeselectAfterArchivedCollapse, type SessionSelectionMemory } from "./sessionSelection";
 import { selectedMachineId, type GetState, type NavigationDestinationOptions, type NavigationFreshness, type NavigationScope, type NavigationSelection, type SetState, type UpdateUrl } from "./types";
@@ -2360,9 +2360,13 @@ export class SessionController {
   }
 
   private applyActivity(activity: SessionActivity) {
+    const state = this.getState();
+    // A repeated report of the same state (only `at` differs) changes nothing
+    // visible; ignoring it keeps a streaming session from re-rendering the app.
+    if (sameActivityDescription(state.sessionActivities[activity.sessionId], activity)) return;
     this.setState({
-      sessionActivities: { ...this.getState().sessionActivities, [activity.sessionId]: activity },
-      activity: this.getState().selectedSession?.id === activity.sessionId ? activity : this.getState().activity,
+      sessionActivities: { ...state.sessionActivities, [activity.sessionId]: activity },
+      activity: state.selectedSession?.id === activity.sessionId ? activity : state.activity,
     });
   }
 

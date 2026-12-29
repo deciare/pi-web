@@ -8,6 +8,7 @@ import type { ImageContent } from "@earendil-works/pi-ai";
 import type { AgentMessage, StreamFn } from "@earendil-works/pi-agent-core";
 import type { McpAuthServerOption, McpAuthServersResponse, OAuthFlowState, SessionActivity, SessionQueueMessageMutation } from "../../shared/apiTypes.js";
 import { runtimeActivityFallbackLabel, type RuntimeActivityPresentation } from "../../shared/sessionActivityPresentation.js";
+import { sameActivityDescription } from "../../shared/activity.js";
 import { normalizeSessionDisplayName } from "../../shared/sessionDisplayName.js";
 import { QueueCompatibilityGuard, mirroredQueueEntries, mutableQueueAgent, mutableTextMirror, parseQueueMessageMutation, queuedMessageAttachmentCounts, queuedMessageAttachmentCount, snapshotAgentQueues, type QueueAgent } from "./queuedMessageMutation.js";
 import {
@@ -6141,10 +6142,20 @@ export class PiSessionService implements SessionRouteService {
     if (eventType === "turn_end") { this.publishActivity(session, { kind: "turnComplete" }, "idle"); return; }
     if (eventType === "message_start") { this.publishActivity(session, { kind: "messageStarted" }, "active"); return; }
     if (eventType === "message_end") { this.publishActivity(session, { kind: "messageComplete" }, "idle"); return; }
-    if (eventType === "message_update") { this.publishActivity(session, { kind: "receivingResponse" }, "active"); return; }
+    if (eventType === "message_update") {
+      // The presentation stays "receiving response" for the whole message.
+      // Republishing it per token wakes every browser tab for no change.
+      if (!this.matchesActivity(session, "active", { kind: "receivingResponse" })) {
+        this.publishActivity(session, { kind: "receivingResponse" }, "active");
+      }
+      return;
+    }
     // Streamed output belongs to the running tool, not the generic event fallback.
     if (eventType === "tool_execution_start" || eventType === "tool_execution_update") {
-      this.publishActivity(session, { kind: "runningTool" }, "active", getString(event, "toolName"));
+      const toolName = getString(event, "toolName");
+      if (!this.matchesActivity(session, "active", { kind: "runningTool" }, toolName)) {
+        this.publishActivity(session, { kind: "runningTool" }, "active", toolName);
+      }
       return;
     }
     if (eventType === "tool_execution_end") {
@@ -6157,7 +6168,17 @@ export class PiSessionService implements SessionRouteService {
     // Persisted entries are transcript data, not a change of what the agent is
     // doing: extensions write them mid-turn while a tool is still running.
     if (eventType === "entry_appended") return;
-    if (this.hasActiveWork(session)) this.publishActivity(session, { kind: "event", value: eventType }, "active");
+    if (this.hasActiveWork(session)) {
+      const presentation = { kind: "event" as const, value: eventType };
+      if (!this.matchesActivity(session, "active", presentation)) this.publishActivity(session, presentation, "active");
+    }
+  }
+
+  /** Whether the stored activity already has this presentation; `at` does not count. */
+  private matchesActivity(session: PiAgentSession, phase: "active" | "idle" | "error", runtimePresentation: RuntimeActivityPresentation, detail?: string): boolean {
+    return sameActivityDescription(this.activities.get(session.sessionId), {
+      phase, label: runtimeActivityFallbackLabel(runtimePresentation), detail, runtimePresentation,
+    });
   }
 
   /**
