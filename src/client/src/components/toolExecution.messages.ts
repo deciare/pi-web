@@ -7,6 +7,7 @@ export default {
   edits: message<{ count: number }>("{count, plural, one {# edit} other {# edits}}", "Number of edit operations in a tool call"),
   mismatch: message("Applied diff differs from the preview.", "Notice when the applied tool diff differs from its proposed preview"),
   details: message("Details", "Expand tool command/input and result text"),
+  arguments: message("Arguments", "Label of the full tool call arguments, rendered when Details is expanded"),
   result: message("Result", "Label of raw tool result text"),
   previewComputed: message("Edit preview computed.", "Transient PI WEB edit-tool progress notice when no diff preview is available; raw tool diagnostics are separate"),
   previewDiff: message("Preview diff", "Proposed diff disclosure and accessible name"),

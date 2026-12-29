@@ -147,3 +147,58 @@ it("retains diff disclosure state, expands long diffs, and copies the full diff"
   await view.updateComplete;
   expect(copy?.textContent).toBe("Copy diff");
 });
+
+it("renders the full call arguments when details are expanded", async () => {
+  const view = new ToolExecutionView();
+  const args = {
+    title: "An example memory title",
+    body: "A neutral example body used to check that the expanded view shows the full argument text, untruncated.",
+    type: "fact",
+    speaker: [{ name: "Example", confident: true }],
+    tags: ["example", "fixture", "arguments"],
+  };
+  view.execution = {
+    type: "toolExecution",
+    toolName: "memory_add",
+    summary: "body: A neutral example body used to check that the expanded view shows the full argument tex… · speaker: 1 item · tags: 3 items",
+    summaryPresentation: { kind: "arguments", args },
+    args,
+    status: "success",
+    resultText: "Created memory",
+  };
+  document.body.append(view);
+  await view.updateComplete;
+  const details = view.renderRoot.querySelector<HTMLDetailsElement>(".text-body");
+  if (details === null) throw new Error("Expected text disclosure");
+  expect(view.renderRoot.querySelector(".detail-arguments")).toBeNull();
+
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+  await view.updateComplete;
+
+  const block = view.renderRoot.querySelector(".detail-arguments pre");
+  expect(block?.textContent).toBe(JSON.stringify(args, null, 2));
+  expect(block?.textContent).toContain(args.body);
+  expect(block?.textContent).not.toContain("…");
+  // The collapsed header keeps its lossy summary; the expanded view must not repeat it as the input.
+  expect(view.renderRoot.querySelector(".detail-target")).toBeNull();
+});
+
+it("shows string arguments verbatim and skips an empty argument object", async () => {
+  const view = new ToolExecutionView();
+  view.execution = { type: "toolExecution", toolName: "custom", summary: "raw", args: "raw argument text", status: "success", resultText: "ok" };
+  document.body.append(view);
+  await view.updateComplete;
+  let details = view.renderRoot.querySelector<HTMLDetailsElement>(".text-body");
+  if (details === null) throw new Error("Expected text disclosure");
+  details.open = true;
+  details.dispatchEvent(new Event("toggle"));
+  await view.updateComplete;
+  expect(view.renderRoot.querySelector(".detail-arguments pre")?.textContent).toBe("raw argument text");
+
+  view.execution = { ...view.execution, args: {} };
+  await view.updateComplete;
+  expect(view.renderRoot.querySelector(".detail-arguments")).toBeNull();
+  details = view.renderRoot.querySelector<HTMLDetailsElement>(".text-body");
+  expect(details?.open).toBe(true);
+});
