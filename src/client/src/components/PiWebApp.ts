@@ -2447,7 +2447,13 @@ export class PiWebApp extends LitElement {
     this.workspaceSurfaceRevision += 1;
   }
 
+  private renderSurfaceInputs: unknown[] | undefined;
+
   private workspaceSurfaceInputs(): unknown[] {
+    return this.renderSurfaceInputs ?? this.computeWorkspaceSurfaceInputs();
+  }
+
+  private computeWorkspaceSurfaceInputs(): unknown[] {
     // Workspace plugins consume PluginRuntimeState, not the live transcript.
     // Keep that public state boundary explicit; plugin-owned data changes use
     // host.requestRender(), while route/config changes refresh capabilities.
@@ -5559,6 +5565,17 @@ export class PiWebApp extends LitElement {
   }
 
   override render() {
+    // Every guard in one render compares the same snapshot; computing it again
+    // per guard repeats the serialization work on every streaming frame.
+    this.renderSurfaceInputs = this.computeWorkspaceSurfaceInputs();
+    try {
+      return this.renderApplication();
+    } finally {
+      this.renderSurfaceInputs = undefined;
+    }
+  }
+
+  private renderApplication() {
     const state = this.state;
     const mainView = this.effectiveMainView();
     const activityNoticeVisible = this.unacknowledgedActivitySessionKey(state) !== undefined;
