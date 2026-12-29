@@ -113,12 +113,17 @@ describe("NotificationArea", () => {
     const view = await mount();
     const dismiss = vi.fn(() => { view.groups = []; });
     view.groups = [group([{ ...notification, dismiss }], { clear: dismiss })]; await settle(view);
-    const button = required(view, selector); button.focus(); button.click(); await settle(view);
+    const button = required(view, selector); button.focus(); button.click();
+    // Clear settles through a Promise.allSettled around the group's clear callbacks.
+    await vi.waitFor(async () => { await settle(view); expect(view.hasAttribute("retained-empty")).toBe(true); });
     expect(dismiss).toHaveBeenCalledOnce();
     expect(view.shadowRoot?.activeElement).toBe(required(view, "[data-notification-focus='header']"));
     expect(view.hasAttribute("empty")).toBe(false);
+    // Held for focus recovery only: visually collapsed and without focusable controls inside.
+    expect(view.renderRoot.querySelectorAll("button")).toHaveLength(0);
     const outside = document.createElement("button"); document.body.append(outside); outside.focus(); await settle(view);
     expect(view.hasAttribute("empty")).toBe(true);
+    expect(view.hasAttribute("retained-empty")).toBe(false);
   });
 
   it("focuses an adjacent surviving row after dismissal", async () => {

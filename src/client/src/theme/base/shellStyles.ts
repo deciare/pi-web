@@ -92,6 +92,8 @@ export const appStyles = css`
   notification-area { flex: 0 0 auto; min-block-size: 0; max-block-size: min(40%, 40dvh); overflow: hidden; }
   /* Workspace mode gives main an auto-sized grid row; a viewport cap still bounds the pinned area. */
   .shell.two-column-layout.workspace-view notification-area { max-block-size: 40dvh; }
+  /* Emptied while retaining keyboard focus: invisible and out of flow, but still focusable until focus leaves. */
+  notification-area[retained-empty], .shell.two-column-layout.workspace-view notification-area[retained-empty] { max-block-size: 0; opacity: 0; pointer-events: none; }
   .composer-area { display: grid; min-width: 0; background: var(--pi-bg); }
   /* Share a grid cell instead of adding banner height; allow long notices to grow the area rather than clip their controls. */
   .composer-area > prompt-editor, .composer-activity-notice { grid-area: 1 / 1; min-width: 0; }

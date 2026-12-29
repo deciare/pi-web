@@ -82,6 +82,11 @@ export class NotificationArea extends LitElement {
     return this.items.length + this.discardedCount > 0 || this.groups.some((group) => group.pending === true)
       || this.clearing || this.retainedEmptyContext === this.contextKey;
   }
+  /** True while the area is held only to recover keyboard focus from a removed action. */
+  private get retainedEmpty(): boolean {
+    return this.retainedEmptyContext === this.contextKey && this.items.length + this.discardedCount === 0
+      && !this.groups.some((group) => group.pending === true) && !this.clearing;
+  }
 
   protected override willUpdate(changed: Map<string, unknown>): void {
     if (changed.has("contextKey")) {
@@ -100,6 +105,7 @@ export class NotificationArea extends LitElement {
       }
     }
     this.toggleAttribute("empty", !this.hasContent);
+    this.toggleAttribute("retained-empty", this.retainedEmpty);
     this.toggleAttribute("collapsed", this.hasContent && this.collapsed);
   }
 
@@ -153,7 +159,7 @@ export class NotificationArea extends LitElement {
                 `)}
               </div>
             </div>
-            <div class="ui-toolbar ui-toolbar--borderless notification-header-actions"><div class="ui-toolbar-group">
+            ${this.retainedEmpty ? null : html`<div class="ui-toolbar ui-toolbar--borderless notification-header-actions"><div class="ui-toolbar-group">
               <button type="button" class="ui-button notification-clear" aria-label=${messages.t("clearAll")} title=${messages.t("clearAll")}
                 ?disabled=${this.clearing || !this.groups.some((group) => group.clear !== undefined && group.pending !== true && (group.items.length > 0 || (group.discardedCount ?? 0) > 0))}
                 @click=${() => { this.clear(); }}>${messages.t("clear")}</button>
@@ -161,7 +167,7 @@ export class NotificationArea extends LitElement {
                 aria-expanded=${String(!this.collapsed)} aria-controls="notification-list" @click=${() => { this.setCollapsed(!this.collapsed); }}>
                 <svg class=${`notification-icon notification-disclosure-icon${this.collapsed ? "" : " expanded"}`} viewBox="0 0 24 24" aria-hidden="true" focusable="false"><path d="m9 18 6-6-6-6"></path></svg>
               </button>
-            </div></div>
+            </div></div>`}
           </header>
           <div class="notification-list" id="notification-list" ?hidden=${this.collapsed}>
             ${this.discardedCount === 0 ? null : html`<p class="notification-overflow">${notificationInboxOverflowLabel(this.discardedCount)}</p>`}
