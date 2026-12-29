@@ -191,6 +191,12 @@ export interface PiWebThemePreference {
 export interface PiWebChatDisplayConfig {
   finishedThinking?: "collapsed" | "expanded";
   streamingThinking?: "collapsed" | "newest" | "all";
+  /**
+   * How each message's send time is offered: `off` keeps it behind the info button,
+   * `onClick` reveals it when the reader clicks or taps anywhere in the message, and
+   * `always` prints it under every message without a gesture.
+   */
+  messageTimes?: "off" | "onClick" | "always";
 }
 
 export interface PiWebConfigValues {

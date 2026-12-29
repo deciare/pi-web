@@ -27,6 +27,7 @@ Inside `:host(chat-view)`, these hooks identify ordinary user and assistant mess
 | `.chat-message-content` | Direct child containing the header and body; positioned relative by default |
 | `.chat-message-header` | Header inside the content wrapper; contains the accessible speaker label and message actions |
 | `.chat-message-body` | Body inside the content wrapper; contains message parts |
+| `.chat-message-time` | Send time inside the content wrapper, after the body; present only while the gateway's message-time setting is `always`, or after a click when it is `onClick` |
 | `.chat-message-meta` | Metadata before the buttons in the message actions popover, visible only while the popover is open |
 | `.chat-message-content::before` | Reserved for an optional theme-owned decorative speaker cue; unused by the base theme |
 

@@ -180,6 +180,19 @@ export class SettingsGeneralPanel extends LitElement {
             </select>
             ${settingControls(config, "/chatDisplay/streamingThinking", this.loading || this.saving, this.onReset)}
           </div>
+          <div class="field ui-form-field">
+            <label class="field-heading" for="message-times"><span>${messages.t("messageTimes")}</span></label>
+            <select class="ui-input" id="message-times" aria-describedby="message-times-help"
+              .value=${live(chatDisplay.messageTimes)}
+              ?disabled=${this.loading || this.saving || enforcedSetting(config, "/chatDisplay/messageTimes") !== undefined}
+              @change=${(event: Event) => { this.setChatDisplay(event, "messageTimes"); }}>
+              <option value="off">${messages.t("messageTimesOff")}</option>
+              <option value="onClick">${messages.t("messageTimesOnClick")}</option>
+              <option value="always">${messages.t("messageTimesAlways")}</option>
+            </select>
+            ${settingControls(config, "/chatDisplay/messageTimes", this.loading || this.saving, this.onReset)}
+            <small id="message-times-help">${messages.t("messageTimesHelp")}</small>
+          </div>
           <small id="chat-display-help">${messages.t("chatDisplayHelp")}</small>
         `}
       </section>
@@ -381,8 +394,8 @@ export class SettingsGeneralPanel extends LitElement {
     void this.onSetQuietMode(quietMode);
   }
 
-  /** Send the whole namespace so a single save carries both fields. */
-  private setChatDisplay(event: Event, field: "finishedThinking" | "streamingThinking"): void {
+  /** Send the whole namespace so a single save carries every field. */
+  private setChatDisplay(event: Event, field: "finishedThinking" | "streamingThinking" | "messageTimes"): void {
     if (!(event.target instanceof HTMLSelectElement)) return;
     if (this.configResponse === undefined || this.loading || this.saving || this.onSetChatDisplay === undefined) return;
     this.gatewayLocalError = "";
@@ -390,7 +403,9 @@ export class SettingsGeneralPanel extends LitElement {
     const value = event.target.value;
     const chatDisplay = field === "finishedThinking"
       ? { ...current, finishedThinking: value === "expanded" ? "expanded" as const : "collapsed" as const }
-      : { ...current, streamingThinking: value === "all" ? "all" as const : value === "newest" ? "newest" as const : "collapsed" as const };
+      : field === "streamingThinking"
+        ? { ...current, streamingThinking: value === "all" ? "all" as const : value === "newest" ? "newest" as const : "collapsed" as const }
+        : { ...current, messageTimes: value === "always" ? "always" as const : value === "onClick" ? "onClick" as const : "off" as const };
     void this.onSetChatDisplay(chatDisplay);
   }
 

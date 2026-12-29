@@ -11,10 +11,10 @@ function reasoning(entryId: string, text: string): ChatLine {
   return { entryId, role: "assistant", parts: [{ type: "thinking", text }] };
 }
 
-async function mount(messages: ChatLine[], chatDisplay: ResolvedChatDisplayConfig = DEFAULT_CHAT_DISPLAY_CONFIG, live = false): Promise<ChatView> {
+async function mount(messages: ChatLine[], display: Partial<ResolvedChatDisplayConfig> = {}, live = false): Promise<ChatView> {
   const view = new ChatView();
   view.sessionId = "thinking-preferences";
-  view.chatDisplay = chatDisplay;
+  view.chatDisplay = { ...DEFAULT_CHAT_DISPLAY_CONFIG, ...display };
   view.isSendingPrompt = live;
   view.messages = messages;
   view.messageTotal = messages.length;
