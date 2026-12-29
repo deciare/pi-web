@@ -232,8 +232,11 @@ export class AppNavigationPanel extends LitElement {
           .projects=${this.projects}
           .selected=${this.selectedProject}
           .loading=${this.projectSelectionLoading}
+          .machineId=${this.selectedMachine?.id ?? "local"}
           .onSelect=${this.childCallbacks.selectProject}
           .onProjectSettings=${this.onProjectSettings}
+          .onClose=${this.childCallbacks.closeProject}
+          .onMove=${this.childCallbacks.moveProject}
           .onFocusNextSection=${this.childCallbacks.nextFromProjects}
           .onCancelKeyboardNavigation=${this.childCallbacks.cancelKeyboardNavigation}
         ></project-selector>
@@ -241,9 +244,14 @@ export class AppNavigationPanel extends LitElement {
           .workspaces=${this.workspaces}
           .selected=${this.selectedWorkspace}
           .loading=${this.projectSelectionLoading}
+          .machineId=${this.selectedMachine?.id ?? "local"}
+          .workspaceRemovalStatuses=${this.workspaceRemovalStatuses}
           .workspaceLabelItems=${this.workspaceLabelItems}
           .createAction=${this.createWorkspaceAction}
           .onSelect=${this.childCallbacks.selectWorkspace}
+          .onMove=${this.childCallbacks.moveWorkspace}
+          .onDelete=${this.childCallbacks.deleteWorkspace}
+          .onViewRemovalOutput=${this.onViewWorkspaceRemovalOutput}
           .onFocusPreviousSection=${this.childCallbacks.previousFromWorkspaces}
           .onFocusNextSection=${this.childCallbacks.nextFromWorkspaces}
           .onCancelKeyboardNavigation=${this.childCallbacks.cancelKeyboardNavigation}

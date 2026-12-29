@@ -16,6 +16,7 @@ import type { PluginRuntimeContext as InternalPluginRuntimeContext } from "../pl
 import type { RequiredTerminalBrowserComposition, RequiredTerminalBrowserFacadeV1 } from "../plugins/requiredTerminalFacade";
 import { initialAppState, type AppState } from "../appState";
 import { api } from "../api";
+import { installPopoverFake } from "./anchoredPopup.testSupport";
 import { PI_WEB_PLUGIN_LIFECYCLE_VERSION } from "../../../shared/apiTypes";
 import { loadExternalPlugins } from "../plugins/external";
 import { PluginRegistry } from "../plugins/registry";
@@ -33,6 +34,8 @@ customElements.define("application-host-terminal", class extends TerminalPanel {
 const workspace = { id: "workspace", projectId: "project", path: "/repo", label: "main", isMain: true, effectiveConfig: {} };
 const project = { id: "project", name: "Project", path: "/repo", createdAt: "now" };
 const remote = { id: "remote", name: "Remote box", kind: "remote" as const, createdAt: "now", updatedAt: "now" };
+
+installPopoverFake();
 
 beforeEach(() => {
   window.history.replaceState(null, "", "/");
@@ -97,15 +100,17 @@ it("runs the selected project's workspace creation action and refreshes just its
   ] } }) });
   const navigation = () => app.shadowRoot?.querySelector("app-navigation-panel")?.shadowRoot;
   const workspaceSelector = () => navigation()?.querySelector("workspace-selector") as import("./WorkspaceSelector").WorkspaceSelector | null | undefined;
-  const newButton = () => workspaceSelector()?.shadowRoot?.querySelector("selector-control")?.shadowRoot?.querySelector<HTMLButtonElement>('button[aria-label="New workspace"]');
+  const newButton = () => workspaceSelector()?.shadowRoot?.querySelector<HTMLButtonElement>('button[data-create]');
   expect(newButton()).toBeFalsy();
   const session = { id: "session", cwd: "/repo", path: "/private/session.jsonl", created: "now", modified: "now", messageCount: 1, firstMessage: "Conversation" };
   patchState(app, { selectedMachine: remote, projects: [project], selectedProject: project, selectedWorkspace: workspace, selectedSession: session, sessions: [session], workspaces: [workspace] });
   await settle(app);
   const createdWorkspace = { ...workspace, id: "created", path: "/new-worktree", label: "created", isMain: false };
   const list = vi.spyOn(api, "workspaceResolution").mockResolvedValue({ projectId: project.id, status: "provider", ownerPluginId: "test-provider", workspaces: [workspace, createdWorkspace], diagnostics: [] });
+  workspaceSelector()?.shadowRoot?.querySelector<HTMLButtonElement>(".action-menu-toggle")?.click();
+  await settle(app);
   const button = newButton();
-  if (!button) throw new Error("Workspace creation button was unavailable");
+  if (!button) throw new Error("Workspace creation action was unavailable");
   button.click();
   await vi.waitFor(() => {
     expect(list).toHaveBeenCalledExactlyOnceWith(project.id, remote.id);
