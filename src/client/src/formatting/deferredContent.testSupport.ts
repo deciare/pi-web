@@ -1,12 +1,16 @@
 import { afterEach, beforeEach, vi } from "vitest";
 import type { ReactiveElement } from "lit";
+import { markdownStreamingCadence } from "./streamingCadence";
 
 const frames = new Map<number, FrameRequestCallback>();
 let nextFrame = 0;
 
 /** Drive browser scheduling explicitly; happy-dom cannot establish viewport geometry. */
+const defaultStreamingIntervalMs = markdownStreamingCadence.intervalMs;
+
 export function useDeferredContent(): void {
   beforeEach(() => {
+    markdownStreamingCadence.intervalMs = 0;
     frames.clear();
     vi.stubGlobal("IntersectionObserver", undefined);
     vi.spyOn(globalThis, "requestAnimationFrame").mockImplementation((callback) => {
@@ -17,6 +21,7 @@ export function useDeferredContent(): void {
     vi.spyOn(globalThis, "cancelAnimationFrame").mockImplementation((id) => { frames.delete(id); });
   });
   afterEach(() => {
+    markdownStreamingCadence.intervalMs = defaultStreamingIntervalMs;
     document.body.replaceChildren();
     frames.clear();
     vi.unstubAllGlobals();

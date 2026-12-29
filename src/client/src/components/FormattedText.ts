@@ -3,6 +3,7 @@ import { formattedTextMessages as messages } from "../formattedTextMessages";
 import { stylesheetIntegrationCapability } from "../plugins/styles";
 import { LitElement, css, html, type PropertyValues, type TemplateResult } from "lit";
 import { VisibleContentController } from "../formatting/deferredContent";
+import { markdownStreamingCadence } from "../formatting/streamingCadence";
 import type { ChatContentRendering } from "../formatting/contentRendering";
 import { customElement, property } from "lit/decorators.js";
 import { unsafeHTML } from "lit/directives/unsafe-html.js";
@@ -37,6 +38,9 @@ export class FormattedText extends LitElement {
   private parsed: MarkdownParseResult | undefined;
   private content: TemplateResult | undefined;
   private displayedText = "";
+  private lastFormatStartedAt = -Infinity;
+  private formatDelayTimer: ReturnType<typeof setTimeout> | undefined;
+  private streamingAppend = false;
   private replacing = false;
   private layoutChanged = false;
   private preserveDeferredLayout = false;
@@ -53,6 +57,9 @@ export class FormattedText extends LitElement {
     // Retain stable source controls and completed previews while prose streams.
     // New identities/replacements must never show the previous content.
     this.replacing = !this.text.startsWith(this.displayedText) || changes.has("intentKey") || changes.has("machineId") || changes.has("workspaceContext");
+    // Only appends to already-formatted text are throttled; a presentation or
+    // context change must render on the next frame.
+    this.streamingAppend = changes.has("text") && this.content !== undefined && !this.replacing;
     // Initial source conversion can change wrapping dramatically. Ordinary
     // streaming appends must not drag a reader toward the growing message tail.
     this.preserveDeferredLayout = this.content === undefined || this.replacing || !changes.has("text");
@@ -66,6 +73,8 @@ export class FormattedText extends LitElement {
   override disconnectedCallback(): void {
     super.disconnectedCallback();
     this.scheduled = false;
+    this.streamingAppend = false;
+    this.clearFormatDelay();
   }
 
   override render() {
@@ -79,15 +88,7 @@ export class FormattedText extends LitElement {
   }
 
   override updated(): void {
-    if (this.phase !== "done" && !this.scheduled) {
-      this.scheduled = true;
-      this.enhancement.request(() => {
-        this.scheduled = false;
-        if (this.phase === "markdown") this.formatMarkdown();
-        else if (this.phase === "preview") this.enhanceMarkdown();
-        this.requestUpdate();
-      });
-    }
+    if (this.phase !== "done") this.scheduleContentWork();
     // HTML is memoized independently of geometry; apply hints on every DOM mount,
     // in this update's microtask before paint or the chat's position-restoration frame.
     restoreExternalMarkdownImageDimensions(this.renderRoot);
@@ -113,6 +114,42 @@ export class FormattedText extends LitElement {
         if (this.isConnected) this.dispatchEvent(new CustomEvent("content-layout-changed", { bubbles: true, composed: true }));
       });
     }
+  }
+
+  /** Reformat streaming text on a bounded cadence instead of once per frame. */
+  private scheduleContentWork(): void {
+    if (this.scheduled) return;
+    const streaming = this.phase === "markdown" && this.streamingAppend;
+    const wait = streaming
+      ? Math.max(0, markdownStreamingCadence.intervalMs - (performance.now() - this.lastFormatStartedAt))
+      : 0;
+    if (wait > 0) {
+      if (this.formatDelayTimer === undefined) {
+        this.formatDelayTimer = setTimeout(() => {
+          this.formatDelayTimer = undefined;
+          if (this.isConnected) this.requestUpdate();
+        }, wait);
+      }
+      return;
+    }
+    this.clearFormatDelay();
+    this.scheduled = true;
+    this.enhancement.request(() => {
+      this.scheduled = false;
+      if (this.phase === "markdown") {
+        this.lastFormatStartedAt = performance.now();
+        this.formatMarkdown();
+      } else if (this.phase === "preview") {
+        this.enhanceMarkdown();
+      }
+      this.requestUpdate();
+    });
+  }
+
+  private clearFormatDelay(): void {
+    if (this.formatDelayTimer === undefined) return;
+    clearTimeout(this.formatDelayTimer);
+    this.formatDelayTimer = undefined;
   }
 
   private notifyDeferredLayoutChanging(): void {

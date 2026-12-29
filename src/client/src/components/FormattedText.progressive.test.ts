@@ -6,6 +6,7 @@ import { FormattedText } from "./FormattedText";
 import { ContentRendererHost } from "./ContentRendererHost";
 import { ContentRenderingBoundary } from "./ContentRenderingBoundary";
 import { createContentRenderingCapability, createContentRenderingService } from "../formatting/contentRendering";
+import { markdownStreamingCadence } from "../formatting/streamingCadence";
 import * as markdown from "../formatting/markdown";
 import { advanceContentFrame, settleDeferredContent, useDeferredContent } from "../formatting/deferredContent.testSupport";
 
@@ -305,4 +306,21 @@ it("defers offscreen plugin callbacks but keeps started previews mounted when th
   await settleDeferredContent(host);
   expect(input?.signal.aborted).toBe(true);
   expect(host.renderRoot.querySelector("pre")?.textContent).toBe("source");
+});
+
+it("bounds streaming reformat cadence without losing the final text", async () => {
+  markdownStreamingCadence.intervalMs = 200;
+  const view = new FormattedText();
+  view.text = "Start";
+  document.body.append(view);
+  await settleDeferredContent(view);
+  const format = vi.spyOn(markdown, "parseChatMarkdown");
+  view.text += " more";
+  await settleDeferredContent(view);
+  expect(format).not.toHaveBeenCalled();
+  expect(view.renderRoot.querySelector("p")?.textContent).toBe("Start");
+  await new Promise((resolve) => setTimeout(resolve, 260));
+  await settleDeferredContent(view);
+  expect(format).toHaveBeenCalledTimes(1);
+  expect(view.renderRoot.querySelector("p")?.textContent).toBe("Start more");
 });

@@ -72,6 +72,9 @@ export function createContentRenderingService(select: SelectRenderer, revision?:
   ></pi-web-content-renderer>`;
 
   const renderMarkdown = (request: ParsedMarkdownRenderRequest, identity?: string, sourcePolicy?: CodeBlockSourcePolicy): TemplateResult => {
+      // Without code blocks there are no renderer hosts to preserve or probes to
+      // run; the sanitized HTML is the entire result.
+      if (request.parsed !== undefined && request.parsed.codeBlocks.length === 0) return html`${unsafeHTML(request.parsed.html)}`;
       const template = document.createElement("template");
       template.innerHTML = request.parsed?.html ?? request.toSafeHtml(request.text);
       const tokens = request.parsed?.codeBlocks ?? legacyCodeTokens(request.text);
