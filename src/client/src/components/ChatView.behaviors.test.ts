@@ -237,19 +237,20 @@ describe("composable normal chat", () => {
     const result = required(group, ".tool-result");
     expect(group).toBeInstanceOf(HTMLDetailsElement);
     expect(required(thinking, "summary").textContent).toContain("Thinking");
-    expect(thinking.hasAttribute("open")).toBe(true);
+    // The summary identifies the block; its body stays closed until asked for.
+    expect(thinking.hasAttribute("open")).toBe(false);
     expect(required(result, "summary").textContent).toContain("read result · Failed");
     expect(result.hasAttribute("open")).toBe(true);
   });
 
-  it.each([false, true])("expands thinking by default while only opening the live outer group (live: %s)", async (live) => {
+  it.each([false, true])("keeps thinking collapsed while only opening the live outer group (live: %s)", async (live) => {
     const view = await mount();
     view.messages = [{ role: "assistant", entryId: "default-thinking", parts: [{ type: "thinking", text: "Plan the work." }] }];
     view.isSendingPrompt = live;
     await view.updateComplete;
     expect(required(view.renderRoot, ".event-group").hasAttribute("open")).toBe(live);
     await openGroup(view);
-    expect(required(view.renderRoot, ".thinking").hasAttribute("open")).toBe(true);
+    expect(required(view.renderRoot, ".thinking").hasAttribute("open")).toBe(false);
   });
 
   it.each([true, false])("keeps thinking individually collapsible and remembers its choice only when enabled (%s)", async (rememberDisclosures) => {
@@ -258,37 +259,37 @@ describe("composable normal chat", () => {
     await openGroup(view);
     const thinking = required(view.renderRoot, ".thinking");
     if (!(thinking instanceof HTMLDetailsElement)) throw new Error("Expected thinking disclosure");
-    thinking.open = false;
+    thinking.open = true;
     thinking.dispatchEvent(new Event("toggle"));
     await view.updateComplete;
-    expect(thinking.querySelector("formatted-text")).toBeNull();
+    expect(thinking.querySelector("formatted-text")).not.toBeNull();
     view.messages = [...view.messages];
     await view.updateComplete;
-    expect(required(view.renderRoot, ".thinking").hasAttribute("open")).toBe(false);
+    expect(required(view.renderRoot, ".thinking").hasAttribute("open")).toBe(true);
     view.remove();
 
     const restored = await mount(behaviors);
     await openGroup(restored);
-    expect(required(restored.renderRoot, ".thinking").hasAttribute("open")).toBe(!rememberDisclosures);
+    expect(required(restored.renderRoot, ".thinking").hasAttribute("open")).toBe(rememberDisclosures);
     restored.sessionId = "another-session";
     await restored.updateComplete;
     await openGroup(restored);
-    expect(required(restored.renderRoot, ".thinking").hasAttribute("open")).toBe(true);
+    expect(required(restored.renderRoot, ".thinking").hasAttribute("open")).toBe(false);
   });
 
-  it("keeps a remembered collapse scoped to its entry when earlier thinking is prepended", async () => {
+  it("keeps a remembered expansion scoped to its entry when earlier thinking is prepended", async () => {
     const view = await mount();
     await openGroup(view);
     const thinking = required(view.renderRoot, ".thinking");
     if (!(thinking instanceof HTMLDetailsElement)) throw new Error("Expected thinking disclosure");
-    thinking.open = false;
+    thinking.open = true;
     thinking.dispatchEvent(new Event("toggle"));
     view.messages = [{ role: "assistant", entryId: "earlier-thinking", parts: [{ type: "thinking", text: "Earlier plan." }] }, ...view.messages];
     await view.updateComplete;
     const entries = view.renderRoot.querySelectorAll<HTMLDetailsElement>(".thinking");
     expect(entries).toHaveLength(2);
-    expect(entries[0]?.open).toBe(true);
-    expect(entries[1]?.open).toBe(false);
+    expect(entries[0]?.open).toBe(false);
+    expect(entries[1]?.open).toBe(true);
   });
 
   it.each([true, false])("follows native group and nested lazy toggles (remember choices: %s)", async (rememberDisclosures) => {
@@ -547,7 +548,7 @@ describe("composable normal chat", () => {
     ] }];
     await view.updateComplete;
     await openGroup(view);
-    for (const disclosure of view.renderRoot.querySelectorAll<HTMLDetailsElement>(".skill-invocation, .tool-result")) {
+    for (const disclosure of view.renderRoot.querySelectorAll<HTMLDetailsElement>(".skill-invocation, .tool-result, .thinking")) {
       disclosure.open = true; disclosure.dispatchEvent(new Event("toggle"));
     }
     await view.updateComplete;
@@ -623,7 +624,7 @@ describe("quiet mode", () => {
 
     await openGroup(view);
     expect(required(view.renderRoot, ".event-group").hasAttribute("open")).toBe(true);
-    expect(required(required(view.renderRoot, ".event-group"), ".thinking").hasAttribute("open")).toBe(true);
+    expect(required(required(view.renderRoot, ".event-group"), ".thinking").hasAttribute("open")).toBe(false);
   });
 
   it("keeps a live group expanded while further events arrive", async () => {

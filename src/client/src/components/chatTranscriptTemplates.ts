@@ -12,6 +12,7 @@ import { chatToolOutputLabel, chatMessageGroupClassName, chatMessageGroupLabel, 
 import { interventionRequestText } from "../chatInterventions";
 import { chatMessageHasHeader, summarizeChatGroup, type ChatDisplayGroup, type ChatGroup } from "../chatGroups";
 import type { ChatBehaviors } from "../chatBehaviors";
+import type { ResolvedChatDisplayConfig } from "../../../shared/chatDisplay";
 import type { AskUserSubmission, SessionRef } from "../api";
 import type { QuestionActionsCallback } from "./questionActions";
 import type { AskUserOutcome } from "../../../shared/apiTypes";
@@ -37,6 +38,10 @@ export interface TranscriptRenderContext {
   messages: readonly ChatLine[];
   messageStart: number;
   behaviors: ChatBehaviors;
+  /** Gateway-wide reasoning disclosure choices, independent of `behaviors`. */
+  thinking: ResolvedChatDisplayConfig;
+  /** Disclosure key of the newest reasoning block, for the `newest` streaming choice. */
+  newestThinkingKey: string | undefined;
   contentRendering: ChatContentRendering | undefined;
   transcriptRenderers: readonly RegisteredTranscriptRenderer[];
   toolRendererSelection: (entry: TranscriptToolEntry) => TranscriptToolRendererSelection;
@@ -140,22 +145,34 @@ export function renderMessageGroup(context: TranscriptRenderContext, group: Extr
           <span class="label">${chatMessageGroupLabel(live)}</span>
           <span>${summarizeChatGroup(messages.map((event) => event.message), localizedChatGroupSummary)}</span>
         </summary>
-        ${cache(open ? renderMessageGroupBody(context, group, entryActionHeaders) : nothing)}
+        ${cache(open ? renderMessageGroupBody(context, group, entryActionHeaders, live) : nothing)}
       </details>
     `;
   }
 
 
-export function renderMessageGroupBody(context: TranscriptRenderContext, { messages, startIndex }: Extract<ChatGroup, { kind: "group" }>, entryActionHeaders: ReadonlySet<ChatLine> = new Set()) {
+/** Identity of one reasoning disclosure, shared by the renderer and the newest-block lookup. */
+export function thinkingDisclosureKey(machineId: string, sessionId: string, message: ChatLine, messageIndex: number, partIndex: number): string {
+  return `thinking:${JSON.stringify([machineId, sessionId, message.entryId ?? messageIndex, partIndex])}`;
+}
+
+/** Reasoning in a finished group follows its own choice; the live tail has a streaming choice. */
+function thinkingDefaultOpen(context: TranscriptRenderContext, disclosureKey: string, inLiveGroup: boolean): boolean {
+  if (!inLiveGroup) return context.thinking.finishedThinking === "expanded";
+  if (context.thinking.streamingThinking === "all") return true;
+  return context.thinking.streamingThinking === "newest" && disclosureKey === context.newestThinkingKey;
+}
+
+export function renderMessageGroupBody(context: TranscriptRenderContext, { messages, startIndex }: Extract<ChatGroup, { kind: "group" }>, entryActionHeaders: ReadonlySet<ChatLine> = new Set(), inLiveGroup = false) {
     return html`
       <div class="group-body">
         ${messages.map(({ message, index }, offset) => {
           return html`
             <section class=${`group-msg ${message.role} ui-transcript-surface`} data-index=${index} data-scroll-anchor-id=${context.anchors.event(index, message) ?? nothing}>
               ${chatMessageHasHeader(message) ? renderFramedMessage(context, message, `${String(startIndex)}:${String(offset)}`, index, entryActionHeaders,
-                html`${renderGroupedParts(context, message, index)}`, {
+                html`${renderGroupedParts(context, message, index, inLiveGroup)}`, {
                   actionPlacement: message.role === "assistant" || message.role === "user" ? "corner" : "header",
-                }) : renderGroupedParts(context, message, index)}
+                }) : renderGroupedParts(context, message, index, inLiveGroup)}
             </section>`;
         })}
       </div>
@@ -164,7 +181,7 @@ export function renderMessageGroupBody(context: TranscriptRenderContext, { messa
 
 
 /** Sections own their body inset; only consecutive ordinary content shares outer padding. */
-function renderGroupedParts(context: TranscriptRenderContext, message: ChatLine, messageIndex: number) {
+function renderGroupedParts(context: TranscriptRenderContext, message: ChatLine, messageIndex: number, inLiveGroup: boolean) {
   const runs: { section: boolean; parts: { part: ChatPart; index: number }[] }[] = [];
   message.parts.forEach((part, index) => {
     if ((part.type === "text" || part.type === "thinking") && (part.displayText ?? part.text) === "") return;
@@ -176,7 +193,7 @@ function renderGroupedParts(context: TranscriptRenderContext, message: ChatLine,
   });
   return runs.map((run) => html`
     <div class=${run.section ? "transcript-section" : "transcript-content"}>
-      ${run.parts.map(({ part, index }) => renderPart(context, part, message, messageIndex, index))}
+      ${run.parts.map(({ part, index }) => renderPart(context, part, message, messageIndex, index, inLiveGroup))}
     </div>
   `);
 }
@@ -223,10 +240,10 @@ function renderTranscriptMarkdown(context: TranscriptRenderContext, text: string
     .workspaceContext=${context.workspaceContext} .text=${text}></formatted-text>`;
 }
 
-export function renderPart(context: TranscriptRenderContext, part: ChatPart, message: ChatLine, messageIndex: number, partIndex: number): TemplateResult | null {
+export function renderPart(context: TranscriptRenderContext, part: ChatPart, message: ChatLine, messageIndex: number, partIndex: number, inLiveGroup = false): TemplateResult | null {
     const intentKey = JSON.stringify([context.machineId, context.sessionId, message.entryId ?? messageIndex, partIndex]);
     if (part.type === "customMessage") {
-      const fallback = part.parts.map((fallbackPart, index) => renderPart(context, fallbackPart, message, messageIndex, index));
+      const fallback = part.parts.map((fallbackPart, index) => renderPart(context, fallbackPart, message, messageIndex, index, inLiveGroup));
       const renderer = context.transcriptRenderers.find((candidate) => candidate.target === "custom-message" && candidate.customType === part.customType);
       if (renderer?.target !== "custom-message") return html`${fallback}`;
       return html`<pi-web-transcript-renderer class="part" .itemKey=${intentKey} .scope=${context.rendererScope}
@@ -236,11 +253,12 @@ export function renderPart(context: TranscriptRenderContext, part: ChatPart, mes
       const text = part.type === "text" && part.presentation !== undefined ? localizedChatText(part.presentation) : part.displayText ?? part.text;
       if (text === "") return null;
       if (part.type === "thinking") {
-        const disclosureKey = `thinking:${intentKey}`;
-        const open = context.disclosure.isOpen(disclosureKey, true);
+        const disclosureKey = thinkingDisclosureKey(context.machineId, context.sessionId, message, messageIndex, partIndex);
+        const defaultOpen = thinkingDefaultOpen(context, disclosureKey, inLiveGroup);
+        const open = context.disclosure.isOpen(disclosureKey, defaultOpen);
         return html`
           <details class="part thinking ui-transcript-surface ui-transcript-activity" ?open=${live(open)}
-            @toggle=${(event: Event) => { context.disclosure.toggle(disclosureKey, event, true); }}>
+            @toggle=${(event: Event) => { context.disclosure.toggle(disclosureKey, event, defaultOpen); }}>
             <summary class="ui-transcript-disclosure ui-transcript-heading"><svg class="thinking-icon" viewBox="0 0 20 20" aria-hidden="true"><path d="M6 14a5 5 0 1 1 8-1H9l-3 2v-1Z"/><circle cx="4" cy="17" r="1"/></svg>${messages.t("thinking")}</summary>
             ${open ? html`<formatted-text .imagesEnabled=${context.behaviors.loadImages} .codeBlocks=${context.behaviors.codeBlocks} .intentKey=${intentKey} .contentRendering=${context.contentRendering} .machineId=${context.machineId} .workspaceContext=${context.workspaceContext} .text=${text}></formatted-text>` : nothing}
           </details>

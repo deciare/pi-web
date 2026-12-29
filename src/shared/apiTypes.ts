@@ -183,6 +183,16 @@ export interface PiWebThemePreference {
   auto: boolean;
 }
 
+/**
+ * Gateway-wide reasoning disclosure choices. `finishedThinking` applies inside a
+ * historical activity group; `streamingThinking` applies in the live tail group, where
+ * `newest` expands only the most recent block and folds earlier ones.
+ */
+export interface PiWebChatDisplayConfig {
+  finishedThinking?: "collapsed" | "expanded";
+  streamingThinking?: "collapsed" | "newest" | "all";
+}
+
 export interface PiWebConfigValues {
   /** Installation identity shared with federated gateways and the PWA manifest. */
   installationName?: string;
@@ -197,6 +207,11 @@ export interface PiWebConfigValues {
    * summary line by default, including the growing live group. Off by default.
    */
   quietMode?: boolean;
+  /**
+   * Gateway-wide reasoning disclosure defaults for the transcript. Independent of
+   * `quietMode`, which collapses whole activity groups rather than their reasoning.
+   */
+  chatDisplay?: PiWebChatDisplayConfig;
   host?: string;
   port?: number;
   /** Minimum service logger level; silent disables this logger. */

@@ -7,6 +7,7 @@ import type { PiWebConfigValues, PiWebDeprecatedAgentInput } from "./shared/apiT
 import { isPiWebPluginId, piWebPluginIdPattern } from "./shared/pluginIds.js";
 import { requireDefaultThemePreference } from "./shared/themePreference.js";
 import { requireDefaultLocalization } from "./shared/defaultLocalization.js";
+import { requireChatDisplayConfig } from "./shared/chatDisplay.js";
 import { requireDefaultStreamingBehavior } from "./shared/streamingBehavior.js";
 import { migrateSessionNamingConfig } from "./configSessionNamingMigration.js";
 import { requireInstallationName } from "./shared/installationName.js";
@@ -418,6 +419,7 @@ export function parsePiWebConfig(value: Record<string, unknown>, path = "request
     ...(value["defaultLocalization"] !== undefined ? { defaultLocalization: requireDefaultLocalization(value["defaultLocalization"], path) } : {}),
     ...(value["defaultStreamingBehavior"] !== undefined ? { defaultStreamingBehavior: requireDefaultStreamingBehavior(value["defaultStreamingBehavior"], path) } : {}),
     ...(value["quietMode"] !== undefined ? { quietMode: parseBooleanKey(value["quietMode"], "quietMode", path) } : {}),
+    ...(value["chatDisplay"] !== undefined ? { chatDisplay: requireChatDisplayConfig(value["chatDisplay"], path) } : {}),
     ...(value["plugins"] !== undefined ? { plugins: parsePlugins(value["plugins"], path) } : {}),
     ...(value["basePaths"] !== undefined ? { basePaths: parseBasePaths(value["basePaths"], path) } : {}),
     ...(value["pathAccess"] !== undefined ? { pathAccess: parsePathAccessConfig(value["pathAccess"], path) } : {}),

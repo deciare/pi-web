@@ -5,7 +5,7 @@ export const PI_WEB_CONFIG_DEFINITIONS = {
   installationName: "string", host: "string", port: "number", allowedHosts: "allowedHosts", hostAccess: "json",
   logLevel: "string", httpAccessLog: "boolean",
   shortcuts: "json", defaultTheme: "json", defaultLocalization: "json",
-  defaultStreamingBehavior: "string", quietMode: "boolean", plugins: "json",
+  defaultStreamingBehavior: "string", quietMode: "boolean", chatDisplay: "json", plugins: "json",
   basePaths: "json", pathAccess: "json", uploads: "json", attachments: "json",
   maxUploadBytes: "number", sessionArchive: "json", defaultWorktreeFolder: "string",
   spawnSessions: "boolean", sessionMessages: "boolean", crossProjectSessionMessages: "boolean", subsessions: "boolean", askUser: "boolean",
@@ -15,6 +15,7 @@ export const PI_WEB_CONFIG_DEFINITIONS = {
 /** Add fields here when container schemas grow: resolution, enforcement and resets share this list. */
 const PI_WEB_CONFIG_NAMESPACES = {
   defaultLocalization: ["language", "formatLocale", "timeZone", "hourCycle"],
+  chatDisplay: ["finishedThinking", "streamingThinking"],
   uploads: ["defaultFolder"],
   attachments: ["defaultFolder"],
   sessionArchive: ["directory", "root"],

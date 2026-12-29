@@ -26,6 +26,7 @@ import { ChatScrollFlows } from "../ChatScrollFlows";
 import { chatScrollScopeKey } from "../chatScrollPosition";
 import { ChatRenderKeys } from "../chatRenderKeys";
 import { DEFAULT_CHAT_BEHAVIORS, type ChatBehaviors } from "../chatBehaviors";
+import { DEFAULT_CHAT_DISPLAY_CONFIG, type ResolvedChatDisplayConfig } from "../../../shared/chatDisplay";
 import type { AskUserSubmission, PendingExtensionDialog, QueuedSessionMessage, SessionActivity, SessionRef, SessionStatus } from "../api";
 import type { ClosedExtensionDialog } from "../appState";
 import type { ChatLine, ChatPart } from "../chatTypes";
@@ -174,6 +175,11 @@ export class ChatView extends LitElement {
    * disclosure changes.
    */
   @property({ type: Boolean }) quietMode = false;
+  /**
+   * Gateway-wide reasoning disclosure choices. `ChatView` owns the defaults that depend
+   * on liveness; this value says what the gateway prefers in each of those cases.
+   */
+  @property({ attribute: false }) chatDisplay: ResolvedChatDisplayConfig = DEFAULT_CHAT_DISPLAY_CONFIG;
   @query(".chat") private chat?: HTMLDivElement;
   @query("pi-web-image-gallery-dialog") private imageGalleryDialog?: ImageGalleryDialog;
   @state() private followingLive = false;
@@ -204,6 +210,7 @@ export class ChatView extends LitElement {
   private groupedRenderers: readonly RegisteredTranscriptRenderer[] | undefined;
   private toolRendererSelections = new WeakMap<TranscriptToolEntry, TranscriptToolRendererSelection>();
   private groupedMessagesCache: ChatGroup[] = [];
+  private newestThinking: { groups: readonly ChatGroup[]; key: string | undefined } | undefined;
   private messageMetaCache = new WeakMap<ChatLine, string>();
   private navigationLocalizationChanged = false;
   private imageSession: SessionRef | undefined;
@@ -447,6 +454,34 @@ export class ChatView extends LitElement {
     return index === groups.length - 1 && this.isSessionLive();
   }
 
+  /**
+   * Identity of the most recent reasoning block, which is the only one the `newest`
+   * streaming choice opens. Derived from the groups rather than tracked as state, so a
+   * block folds as soon as a later one exists without any toggle or timer.
+   */
+  private newestThinkingKey(groups: readonly ChatGroup[]): string | undefined {
+    const cached = this.newestThinking;
+    if (cached?.groups === groups) return cached.key;
+    let key: string | undefined;
+    for (let groupIndex = groups.length - 1; groupIndex >= 0 && key === undefined; groupIndex -= 1) {
+      const group = groups[groupIndex];
+      if (group === undefined) continue;
+      const entries = group.kind === "group" ? group.messages : [group];
+      for (let entryIndex = entries.length - 1; entryIndex >= 0 && key === undefined; entryIndex -= 1) {
+        const entry = entries[entryIndex];
+        if (entry === undefined) continue;
+        const parts = entry.message.parts;
+        for (let partIndex = parts.length - 1; partIndex >= 0; partIndex -= 1) {
+          if (parts[partIndex]?.type !== "thinking") continue;
+          key = transcript.thinkingDisclosureKey(this.machineId, this.sessionId, entry.message, entry.index, partIndex);
+          break;
+        }
+      }
+    }
+    this.newestThinking = { groups, key };
+    return key;
+  }
+
   private isSessionLive(): boolean {
     return this.isSendingPrompt
       || this.status?.isStreaming === true
@@ -573,6 +608,8 @@ export class ChatView extends LitElement {
       messages: this.messages,
       messageStart: this.messageStart,
       behaviors: this.behaviors,
+      thinking: this.chatDisplay,
+      newestThinkingKey: this.newestThinkingKey(this.groupedMessages()),
       contentRendering: this.contentRendering,
       transcriptRenderers: this.transcriptRenderers,
       toolRendererSelection: (entry) => this.toolRendererSelection(entry),

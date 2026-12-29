@@ -6,6 +6,7 @@ import { live } from "lit/directives/live.js";
 import type { AppAction } from "../actions";
 import type { RestartServices } from "../../../plugin-api";
 import "./settings/SettingsRestartAction";
+import type { PiWebChatDisplayConfig } from "../../../shared/apiTypes";
 import { loadThemeCatalog, type BrowserThemeCatalog } from "../themeCatalog";
 import { configApi, piPackagesApi, pluginsApi, type Machine, type MachineHealth, type MachineRuntime, type PiPackageMutationResponse, type PiPackageScope, type PiPackagesResponse, type PiWebConfigResponse, type PiWebConfigValues, type PiWebPluginsResponse } from "../api";
 import type { McpAuthContext, McpAuthHandler } from "./settings/SettingsMcpPanel";
@@ -445,6 +446,7 @@ export class SettingsDialog extends LitElement {
         .onReset=${(paths: string[]) => this.saveConfig({}, paths)}
         .onResetMachine=${(paths: string[]) => this.saveMachineAccessConfig({}, paths)}
         .onSetQuietMode=${(quietMode: boolean) => this.saveQuietMode(quietMode)}
+        .onSetChatDisplay=${(chatDisplay: PiWebChatDisplayConfig) => this.saveChatDisplay(chatDisplay)}
         .onSaveMachineConfig=${(config: PiWebConfigValues, unset?: string[]) => this.saveMachineAccessConfig(config, unset)}
       >
         ${cache(this.section === "general" ? this.renderAppearance() : null)}
@@ -779,8 +781,12 @@ export class SettingsDialog extends LitElement {
     await this.saveFocusedGatewayConfig("chat", { quietMode }, () => settingsDialogMessages.t("quietSaved", { enabled: String(quietMode) }), "quietFailure");
   }
 
+  private async saveChatDisplay(chatDisplay: PiWebChatDisplayConfig): Promise<void> {
+    await this.saveFocusedGatewayConfig("chat", { chatDisplay }, () => settingsDialogMessages.t("chatDisplaySaved"), "chatDisplayFailure");
+  }
+
   /** PATCH changes supplied settings only; retire older refreshes before saving. */
-  private async saveFocusedGatewayConfig(section: "general" | "chat", patch: PiWebConfigValues, savedMessage: DisplayText, failure: "themeFailure" | "quietFailure"): Promise<void> {
+  private async saveFocusedGatewayConfig(section: "general" | "chat", patch: PiWebConfigValues, savedMessage: DisplayText, failure: "themeFailure" | "quietFailure" | "chatDisplayFailure"): Promise<void> {
     if (this.saving) return;
     this.loadRequestSeq += 1;
     this.loading = false;
