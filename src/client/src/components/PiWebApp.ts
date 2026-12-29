@@ -101,6 +101,8 @@ import "./WorkspaceList";
 import { sessionLabel } from "../sessionLabels";
 import { unarchivedDescendantCounts } from "../sessionDescendants";
 import { sessionNavigationCandidates, sessionNavigationMessages, unreadSessionCount } from "./SessionList";
+import { buildMoveSessionTargets, type MoveSessionTarget } from "../moveSessionTargets";
+import "./MoveSessionDialog";
 import "./SessionCleanupDialog";
 import "./SessionRenameDialog";
 import "./RestartDialog";
@@ -301,6 +303,7 @@ export class PiWebApp extends LitElement {
       },
       automaticSessionCandidates: (sessions) => this.navigationPanel?.automaticSessionCandidates(sessions)
         ?? sessionNavigationCandidates(sessions, { collapsed: this.navigationSections.isCollapsed("sessions") }),
+      onMoveSession: (session: SessionInfo) => { this.openMoveSessionDialog(session); },
       navigateToSession: (session, options) => this.navigateToSessionFromController(session, options),
       captureNavigation: () => navigationSelectionFromState(this.state),
       beginNavigationOperation: (scope) => this.beginNavigationOperation(scope),
@@ -492,6 +495,16 @@ export class PiWebApp extends LitElement {
   @state() private activeThemeId = "";
   @state() private isRefreshingApp = false;
   @state() private sessionCleanupDialog: SessionCleanupDialogState | undefined;
+  /** The session the move dialog is acting on, with its transient dialog state. */
+  @state() private moveSessionDialog: {
+    session: SessionInfo;
+    busy: boolean;
+    loading: boolean;
+    error: string;
+    targets: MoveSessionTarget[];
+  } | undefined;
+  /** Guards workspace loads against a dialog that was closed or reopened mid-read. */
+  private moveSessionDialogEpoch = 0;
   private sessionCleanupRequestEpoch = 0;
   @state() private settingsSection: SettingsSection | undefined = readSettingsSection();
   @state() private settingsTarget: string | undefined;
@@ -2404,6 +2417,81 @@ export class PiWebApp extends LitElement {
     return this.state.machineRuntimes[selectedMachineId(this.state)];
   }
 
+  private openMoveSessionDialog(session: SessionInfo): void {
+    if (session.archived === true) return;
+    const epoch = ++this.moveSessionDialogEpoch;
+    this.moveSessionDialog = { session, busy: false, loading: true, error: "", targets: [] };
+    void this.loadMoveSessionTargets(session, epoch);
+  }
+
+  private closeMoveSessionDialog(): void {
+    if (this.moveSessionDialog?.busy === true) return;
+    this.moveSessionDialogEpoch += 1;
+    this.moveSessionDialog = undefined;
+  }
+
+  /**
+   * List every project's workspaces in parallel, then let the shared builder
+   * turn them into rows: each project's own workspace, then its worktrees.
+   *
+   * A project whose workspace list cannot be read still gets its own row, so
+   * one unavailable provider does not hide the rest. The daemon is the
+   * authority on whether that row's path is moveable, and says so if not.
+   */
+  private async loadMoveSessionTargets(session: SessionInfo, epoch: number): Promise<void> {
+    const machineId = selectedMachineId(this.state);
+    const projects = this.state.projects;
+    const workspacesByProjectId: Record<string, readonly Workspace[]> = {};
+    await Promise.all(projects.map(async (project) => {
+      try {
+        workspacesByProjectId[project.id] = await this.workspaces.refreshProjectWorkspaces(project.id, machineId);
+      } catch {
+        workspacesByProjectId[project.id] = [];
+      }
+    }));
+    if (epoch !== this.moveSessionDialogEpoch || this.moveSessionDialog === undefined) return;
+    if (selectedMachineId(this.state) !== machineId) return;
+    this.moveSessionDialog = {
+      ...this.moveSessionDialog,
+      loading: false,
+      targets: buildMoveSessionTargets(projects, workspacesByProjectId, session.cwd),
+    };
+  }
+
+  /**
+   * Move the session the dialog is holding, then select it where it now lives.
+   *
+   * The target carries both the path the daemon moves to and the workspace id
+   * the navigation needs, so the two can never disagree. Navigation is one
+   * snapshot rather than project-then-workspace-then-session, so a superseded
+   * click cannot leave the app half-way between two trees.
+   */
+  private async moveSessionToTarget(target: MoveSessionTarget): Promise<void> {
+    const dialog = this.moveSessionDialog;
+    if (dialog === undefined || dialog.busy || dialog.loading) return;
+    const machineId = selectedMachineId(this.state);
+    this.moveSessionDialog = { ...dialog, busy: true, error: "" };
+    try {
+      const moved = await this.sessions.moveSession(dialog.session, target.cwd);
+      if (selectedMachineId(this.state) !== machineId) {
+        this.moveSessionDialog = undefined;
+        return;
+      }
+      const current = machineNavigationSnapshotFromState(this.state, this.currentContributionQueryForState());
+      const accepted = await this.commitAndRestoreNavigation({
+        ...current,
+        projectId: target.project.id,
+        workspaceId: target.workspaceId,
+        sessionId: moved.id,
+        surface: {},
+      });
+      if (accepted) this.replaceNavigationUrl();
+      this.moveSessionDialog = undefined;
+    } catch (error) {
+      this.moveSessionDialog = { ...dialog, busy: false, error: error instanceof Error ? error.message : String(error) };
+    }
+  }
+
   private openSessionCleanupDialog(): void {
     this.sessionCleanupRequestEpoch += 1;
     this.sessionCleanupDialog = { error: "" };
@@ -2496,6 +2584,7 @@ export class PiWebApp extends LitElement {
     deleteArchivedSession: (session: SessionInfo) => this.sessions.deleteArchivedSessions([session]),
     deleteArchivedSessions: (sessions: SessionInfo[]) => this.sessions.deleteArchivedSessions(sessions),
     detachParentSession: (session: SessionInfo) => this.sessions.detachParent(session),
+    moveSession: (session: SessionInfo) => { this.openMoveSessionDialog(session); },
     reloadSession: (session: SessionInfo) => this.sessions.reloadSession(session),
     cleanupSessions: () => { this.openSessionCleanupDialog(); },
     focusNavigationTarget: (target: NavigationFocusTarget) => { this.cancelAutomaticProjectNavigation(); void this.focusNavigationTarget(target); },
@@ -2653,6 +2742,7 @@ export class PiWebApp extends LitElement {
         .onDeleteArchivedSession=${this.navigationActions.deleteArchivedSession}
         .onDeleteArchivedSessions=${this.navigationActions.deleteArchivedSessions}
         .onDetachParentSession=${this.navigationActions.detachParentSession}
+        .onMoveSession=${this.navigationActions.moveSession}
         .onReloadSession=${this.navigationActions.reloadSession}
         .onCleanupSessions=${this.navigationActions.cleanupSessions}
         .onFocusNavigationTarget=${this.navigationActions.focusNavigationTarget}
@@ -4965,6 +5055,14 @@ export class PiWebApp extends LitElement {
         ></navigation-dialog>` : null}
         ${state.actionPaletteOpen ? html`<action-palette .actions=${this.getActions()} .onRun=${(action: AppAction) => { this.setState({ actionPaletteOpen: false }); this.runAction(action); }} .onCancel=${() => { this.setState({ actionPaletteOpen: false }); }}></action-palette>` : null}
         ${this.renderSessionTreeNavigator(state)}
+        ${this.moveSessionDialog === undefined ? null : html`<move-session-dialog
+          .targets=${this.moveSessionDialog.targets}
+          .loading=${this.moveSessionDialog.loading}
+          .busy=${this.moveSessionDialog.busy}
+          .error=${this.moveSessionDialog.error}
+          .onChoose=${(target: MoveSessionTarget) => { void this.moveSessionToTarget(target); }}
+          .onClose=${() => { this.closeMoveSessionDialog(); }}
+        ></move-session-dialog>`}
         ${state.projectDialogOpen ? html`<project-dialog .machineId=${selectedMachineId(state)} .onSubmit=${(path: string, create: boolean, trust: ProjectTrustChoice | undefined) => this.projects.addProject(path, create, trust)} .onCancel=${() => { this.setState({ projectDialogOpen: false }); }}></project-dialog>` : null}
         ${this.renderProjectSettings()}
         ${this.renderSessionRename()}

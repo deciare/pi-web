@@ -452,6 +452,17 @@ describe("SessionCommandService", () => {
     expect(forked.setSessionName).toHaveBeenCalledWith("Build auth — Fork 1");
     expect(events.publish).toHaveBeenCalledWith("forked", { type: "session.name", sessionId: "forked", name: "Build auth — Fork 1" });
   });
+  it("answers /move with a dialog request rather than doing the move in the daemon", async () => {
+    const active = activeSession();
+    const prompt = vi.fn(promptAccepted);
+    const service = new SessionCommandService(() => getActive(active), prompt, eventPublisher());
+
+    await expect(service.run("s1", "/move")).resolves.toEqual({ type: "moveSession" });
+    // Nothing is forwarded to the agent, and the session is untouched.
+    expect(prompt).not.toHaveBeenCalled();
+    expect(active.runtime.session.setSessionName).not.toHaveBeenCalled();
+  });
+
 });
 
 function deferred<T>() {

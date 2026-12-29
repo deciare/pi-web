@@ -21,6 +21,7 @@ export const BUILTIN_COMMANDS: ClientCommand[] = [
   { name: "compact", description: "Manually compact session context", argumentHint: "[instructions]", source: "builtin" },
   { name: "resume", description: "Resume a different session", source: "builtin" },
   { name: "reload", description: "Reload Pi runtime resources for this session", source: "builtin" },
+  { name: "move", description: "Move this session to another project", source: "builtin" },
   { name: "quit", description: "Quit pi", source: "builtin" },
 ];
 
