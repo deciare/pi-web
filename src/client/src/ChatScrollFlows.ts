@@ -213,6 +213,13 @@ export class ChatScrollFlows {
 
   get followingLive(): boolean { return this.tail.followingLive; }
 
+  /** Stop following the live tail without moving the viewport. */
+  pauseFollowing(): void {
+    if (this.disposed) return;
+    this.tail.pause();
+    this.cancelFollow();
+  }
+
   beforeRender(change: ChatScrollBeforeRender): void {
     if (this.disposed) return;
     if (change.sessionChanged) {

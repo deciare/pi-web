@@ -630,8 +630,73 @@ export class PiWebApp extends LitElement {
       if (!this.chatWasVisible) this.chatView?.restoreScrollPosition();
     } else this.cancelSelectedChatLoad();
     this.chatWasVisible = chatVisible;
+    this.syncRoutedMessageAnchor();
     this.composerFocus.offer(() => this.composerFocusSurface());
   }
+
+  /**
+   * Reveal the message a route names, once its session is loaded. The route is
+   * the only source: the anchor survives URL rewrites and reloads, and applying
+   * it twice is a no-op.
+   */
+  private syncRoutedMessageAnchor(): void {
+    const route = readRoute();
+    const entryId = route.messageEntryId;
+    const sessionId = this.state.selectedSession?.id;
+    if (entryId === undefined || sessionId === undefined || route.sessionId !== sessionId) return;
+    if (!this.isChatVisible() || this.sessions.isChatLoadDeferred) return;
+    if (this.readyChatIdentity !== selectedChatIdentity(this.state)) return;
+    const key = `${sessionId}\u0000${entryId}`;
+    if (this.appliedMessageAnchor === key) return;
+    // One attempt per route, plus a retry whenever older messages arrive: a page
+    // the reader loads by hand is the usual way the entry becomes reachable after
+    // the first attempt stopped short of it.
+    const attempt = this.anchorAttempt;
+    if (attempt?.key === key && attempt.messagePageStart <= this.state.messagePageStart) return;
+    this.anchorAttempt = { key, messagePageStart: this.state.messagePageStart };
+    void this.revealRoutedMessage(sessionId, entryId, key);
+  }
+
+  /**
+   * Page history until the entry is loaded, then ask the chat to show it.
+   *
+   * Older messages arrive through the same path the reader's own pagination
+   * uses, one page at a time and awaiting each render, bounded in both pages
+   * and time. An entry on a branch that is not active will never appear: the
+   * session opens at the bottom and nothing is reported, because nothing failed.
+   */
+  private async revealRoutedMessage(sessionId: string, entryId: string, key: string): Promise<void> {
+    const token = ++this.messageAnchorSeq;
+    const deadline = performance.now() + 5_000;
+    let pages = 0;
+    while (this.messageAnchorSeq === token && pages < 50 && performance.now() < deadline) {
+      const state = this.state;
+      if (state.selectedSession?.id !== sessionId) return;
+      if (state.messages.some((message) => message.entryId === entryId)) break;
+      if (state.messagePageStart <= 0) {
+        // The old end of the branch is loaded and the entry is not on it.
+        this.appliedMessageAnchor = key;
+        return;
+      }
+      if (state.isLoadingEarlierMessages) {
+        // The reader's own pagination holds the lane; its prepend retries.
+        return;
+      }
+      await this.withChatPrependTransition(() => this.sessions.loadEarlierMessages());
+      pages += 1;
+      if (!this.isConnected) return;
+    }
+    if (this.messageAnchorSeq !== token || !this.isConnected) return;
+    if (!this.state.messages.some((message) => message.entryId === entryId)) return;
+    if (this.chatView?.revealMessageEntry(entryId) === true) this.appliedMessageAnchor = key;
+  }
+
+  /** The routed message anchor already handed to the chat: one reveal per route. */
+  private appliedMessageAnchor: string | undefined;
+  /** The last anchor attempted, and the oldest loaded page it saw. */
+  private anchorAttempt: { key: string; messagePageStart: number } | undefined;
+  /** Invalidates an in-flight reveal when the selection moves on. */
+  private messageAnchorSeq = 0;
 
   private selectedChatLoadFrame: number | undefined;
 
@@ -924,6 +989,7 @@ export class PiWebApp extends LitElement {
       this.unreadRenderGeneration += 1;
       this.requestedUnreadSnapshot = undefined;
       this.displayedChatIdentity = undefined;
+      this.messageAnchorSeq += 1;
     }
     if (machineUnreadInputsChanged(previous, this.state)) this.syncSessionUnreadMachines();
     this.syncUnreadSessionIds();
@@ -1771,14 +1837,14 @@ export class PiWebApp extends LitElement {
     options?: { replace?: boolean | undefined; completingSelection?: boolean },
     contributionQuery: Readonly<ContributionQueryRecord> = this.currentContributionQueryForState(),
   ): void {
-    this.commitMachineNavigationSnapshot(machineNavigationSnapshotFromState(this.state, contributionQuery), options);
+    this.commitMachineNavigationSnapshot(machineNavigationSnapshotFromState(this.state, contributionQuery, this.currentRoutedMessageEntryId()), options);
   }
 
   /** Replace a completed async destination without pairing a new route with an old surface query. */
   private replaceNavigationUrl(
     contributionQuery: Readonly<ContributionQueryRecord> = this.currentContributionQueryForState(),
   ): void {
-    this.replaceMachineNavigationSnapshot(machineNavigationSnapshotFromState(this.state, contributionQuery), { completingSelection: true });
+    this.replaceMachineNavigationSnapshot(machineNavigationSnapshotFromState(this.state, contributionQuery, this.currentRoutedMessageEntryId()), { completingSelection: true });
   }
 
   /**
@@ -1797,7 +1863,14 @@ export class PiWebApp extends LitElement {
   }
 
   private rememberCurrentMachineNavigation(): void {
-    this.machineNavigation.remember(machineNavigationSnapshotFromState(this.state, this.currentContributionQueryForState()));
+    this.machineNavigation.remember(machineNavigationSnapshotFromState(this.state, this.currentContributionQueryForState(), this.currentRoutedMessageEntryId()));
+  }
+
+  /** The route's message anchor, while it still belongs to the selected session. */
+  private currentRoutedMessageEntryId(): string | undefined {
+    const route = readRoute();
+    if (route.sessionId === undefined || route.sessionId !== this.state.selectedSession?.id) return undefined;
+    return route.messageEntryId;
   }
 
   private currentContributionQueryForState(): ContributionQueryRecord {
@@ -1843,6 +1916,7 @@ export class PiWebApp extends LitElement {
       && current.projectId === route.projectId
       && current.workspaceId === route.workspaceId
       && current.sessionId === route.sessionId
+      && current.messageEntryId === route.messageEntryId
       && current.tool === route.tool
       && current.view === route.view;
   }
@@ -1864,9 +1938,10 @@ export class PiWebApp extends LitElement {
       && current.sessionId === route.sessionId;
   }
 
-  private routeLocationMatchesUrl(route: Pick<ParsedAppRoute, "machineId" | "projectId" | "workspaceId" | "sessionId" | "tool" | "view">): boolean {
+  private routeLocationMatchesUrl(route: Pick<ParsedAppRoute, "machineId" | "projectId" | "workspaceId" | "sessionId" | "messageEntryId" | "tool" | "view">): boolean {
     const current = readRoute();
     return this.routeSelectionMatchesUrl(route)
+      && current.messageEntryId === route.messageEntryId
       && current.tool === route.tool
       && current.view === route.view;
   }

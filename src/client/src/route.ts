@@ -13,6 +13,12 @@ interface AppRouteLocation {
   projectId: string | undefined;
   workspaceId: string | undefined;
   sessionId: string | undefined;
+  /**
+   * Durable transcript entry to reveal once the session opens. An extension
+   * field of our own: a host without the patch never reads it, and a plugin
+   * that sends it to an unpatched host simply gets the session at the bottom.
+   */
+  messageEntryId?: string | undefined;
 }
 
 export interface WorkspaceRouteIdentity {
@@ -52,6 +58,7 @@ export function readRoute(): ParsedAppRoute {
     projectId: nonEmpty(params.get("project")),
     workspaceId: nonEmpty(params.get("workspace")),
     sessionId: nonEmpty(params.get("session")),
+    messageEntryId: nonEmpty(params.get("message")),
     tool: nonEmpty(params.get("tool")),
     view: nonEmpty(params.get("view")),
   };
@@ -63,6 +70,7 @@ export function resolveAppRoute(route: ParsedAppRoute, resolveWorkspacePanel: Wo
     projectId: route.projectId,
     workspaceId: route.workspaceId,
     sessionId: route.sessionId,
+    messageEntryId: route.messageEntryId,
     tool: route.tool === undefined ? undefined : resolveWorkspacePanelRouteValue(route.tool, resolveWorkspacePanel),
     view: parseMainView(route.view),
   };
@@ -83,16 +91,29 @@ export function routeMatchesWorkspaceIdentity(
 
 export function writeRoute(route: ParsedAppRoute, options?: { replace?: boolean | undefined; contributionQuery?: ContributionQuerySnapshot }): void {
   const url = new URL(window.location.href);
+  // An anchor belongs to its session. A rewrite that names no anchor of its own
+  // but keeps the session keeps the one already in the URL: navigation publishes
+  // a destination before selecting it, so the writer routinely has no anchor to
+  // hand over and dropping it here would lose the route's only copy. Naming a
+  // different session drops it.
+  const preservedAnchor = route.sessionId !== undefined && route.sessionId !== ""
+    && url.searchParams.get("session") === route.sessionId
+    ? nonEmpty(url.searchParams.get("message"))
+    : undefined;
+  const messageEntryId = route.messageEntryId === undefined || route.messageEntryId === "" ? preservedAnchor : route.messageEntryId;
   url.searchParams.delete("machine");
   url.searchParams.delete("project");
   url.searchParams.delete("workspace");
   url.searchParams.delete("session");
+  url.searchParams.delete("message");
   url.searchParams.delete("tool");
   url.searchParams.delete("view");
   if (route.machineId !== undefined && route.machineId !== "" && route.machineId !== "local") url.searchParams.set("machine", route.machineId);
   if (route.projectId !== undefined && route.projectId !== "") url.searchParams.set("project", route.projectId);
   if (route.workspaceId !== undefined && route.workspaceId !== "") url.searchParams.set("workspace", route.workspaceId);
   if (route.sessionId !== undefined && route.sessionId !== "") url.searchParams.set("session", route.sessionId);
+  // A message anchor without a session would name nothing to open.
+  if (route.sessionId !== undefined && route.sessionId !== "" && messageEntryId !== undefined) url.searchParams.set("message", messageEntryId);
   if (route.tool !== undefined && route.tool !== "") url.searchParams.set("tool", route.tool);
   if (route.view !== undefined && route.view !== "") url.searchParams.set("view", route.view);
   if (options?.contributionQuery !== undefined) {

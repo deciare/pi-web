@@ -137,6 +137,28 @@ describe("machineNavigationSnapshotFromState", () => {
     });
   });
 
+  it("carries a routed message anchor through memory, storage and a route", () => {
+    const state: AppState = {
+      ...initialAppState(),
+      selectedMachine: machine("remote"),
+      selectedProject: project("project"),
+      selectedWorkspace: workspace("workspace", "project"),
+      selectedSession: session("session"),
+      mainView: "chat",
+    };
+    const snapshot = machineNavigationSnapshotFromState(state, {}, "entry-7");
+    expect(snapshot.messageEntryId).toBe("entry-7");
+    expect(routeFromMachineNavigationSnapshot(snapshot)).toMatchObject({ sessionId: "session", messageEntryId: "entry-7" });
+
+    const storage = memoryStorage();
+    new SessionStorageMachineNavigationMemory(storage).remember(snapshot);
+    expect(new SessionStorageMachineNavigationMemory(storage).latest("remote")?.messageEntryId).toBe("entry-7");
+
+    // Without an anchor the field is absent, not an empty string in the URL.
+    expect(machineNavigationSnapshotFromState(state)).not.toHaveProperty("messageEntryId");
+    expect(routeFromMachineNavigationSnapshot(machineNavigationSnapshotFromState(state)).messageEntryId).toBeUndefined();
+  });
+
   it.each(["navigation", "chat", "workspace"] as const)("round-trips %s independently of tool and session selection", (mainView) => {
     for (const workspaceTool of [undefined, "files:workspace.files"] as const) {
       const state: AppState = {

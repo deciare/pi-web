@@ -16,6 +16,8 @@ export interface MachineNavigationSnapshot {
   projectId?: string | undefined;
   workspaceId?: string | undefined;
   sessionId?: string | undefined;
+  /** Transcript entry to reveal when this destination is restored. */
+  messageEntryId?: string | undefined;
   tool?: AppRoute["tool"];
   view?: AppRoute["view"];
   surface: WorkspaceRouteSurface;
@@ -74,6 +76,7 @@ export function emptyMachineNavigationSnapshot(machineId: string): MachineNaviga
 export function machineNavigationSnapshotFromState(
   state: AppState,
   contributionQuery: Readonly<ContributionQueryRecord> = {},
+  messageEntryId?: string,
 ): MachineNavigationSnapshot {
   const hasPanelScope = state.selectedWorkspace !== undefined || state.workspaceTool !== undefined;
   const boundedQuery = hasPanelScope ? normalizeContributionQueryRecord(contributionQuery) : {};
@@ -83,6 +86,7 @@ export function machineNavigationSnapshotFromState(
     projectId: state.selectedProject?.id,
     workspaceId: state.selectedWorkspace?.id,
     sessionId: selectedSessionId,
+    ...(messageEntryId === undefined ? {} : { messageEntryId }),
     tool: state.workspaceTool,
     view: state.mainView,
     surface: {
@@ -97,6 +101,7 @@ export function routeFromMachineNavigationSnapshot(snapshot: MachineNavigationSn
     projectId: snapshot.projectId,
     workspaceId: snapshot.workspaceId,
     sessionId: snapshot.sessionId,
+    messageEntryId: snapshot.messageEntryId,
     tool: snapshot.tool,
     view: snapshot.view,
   };
@@ -124,6 +129,7 @@ function parseMachineNavigationSnapshot(value: unknown): MachineNavigationSnapsh
     projectId: optionalStringField(value, "projectId"),
     workspaceId: optionalStringField(value, "workspaceId"),
     sessionId: optionalStringField(value, "sessionId"),
+    messageEntryId: optionalStringField(value, "messageEntryId"),
     ...(tool === undefined ? {} : { tool }),
     ...(view === undefined ? {} : { view }),
     surface: parseWorkspaceRouteSurface(value["surface"]),
