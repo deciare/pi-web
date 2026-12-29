@@ -7,6 +7,7 @@ import { AppContextBar } from "./AppContextBar";
 
 afterEach(() => {
   document.body.replaceChildren();
+  document.getElementById("pi-web-host-data")?.remove();
 });
 
 it("omits folder workspace selection while preserving project and session selection", async () => {
@@ -52,6 +53,32 @@ describe("machine crumb", () => {
     expect(machineChip(bar)?.textContent).toContain("Local");
     expect(machineChip(bar)?.textContent).not.toContain(document.location.host);
     expect(machineChip(bar)?.querySelector("img")).not.toBeNull();
+  });
+
+  it("names the deployment host under the instance identity", async () => {
+    const script = document.createElement("script");
+    script.id = "pi-web-host-data";
+    script.type = "application/json";
+    script.textContent = JSON.stringify({ host: "weiss" });
+    document.body.append(script);
+
+    const bar = await mountBar({ machines: [machine("local")] });
+
+    expect(machineChip(bar)?.querySelector(".context-value")?.textContent).toBe("Local");
+    expect(machineChip(bar)?.querySelector(".context-host")?.textContent).toBe("weiss");
+  });
+
+  it("keeps the host line off the machine picker", async () => {
+    const script = document.createElement("script");
+    script.id = "pi-web-host-data";
+    script.type = "application/json";
+    script.textContent = JSON.stringify({ host: "val" });
+    document.body.append(script);
+
+    const bar = await mountBar({ machines: [machine("local"), machine("remote-a")] });
+
+    expect(machineChip(bar)?.tagName).toBe("BUTTON");
+    expect(machineChip(bar)?.querySelector(".context-host")).toBeNull();
   });
 
   it("shows the machine logo in the picker without the URL", async () => {

@@ -6,6 +6,7 @@ import { customElement, property, state } from "lit/decorators.js";
 import type { Machine, MachineHealth, MachineStatus } from "../api";
 import { rollUpStatusFlags, type MachineStatusSnapshot } from "../../../shared/machineStatus";
 import { browserGatewayDisplayUrl, machineIconUrl } from "../instanceIdentity";
+import { readHostIdentity } from "../hostIdentity";
 import { AnchoredPopupController } from "./anchoredPopup";
 import { hasStatusUnread, renderActivityIndicator, statusActivityKind, statusWorkKind } from "./activityBadge";
 import { canRemoveMachine } from "./MachineList";
@@ -153,11 +154,13 @@ export class MachineSwitcher extends LitElement implements KeyboardNavigableSect
 
   private renderMachineInfo(machine: Machine): TemplateResult {
     const status = machineStatus(machine, this.statuses);
+    const hostIdentity = readHostIdentity(document);
     const content = html`
       ${this.renderMachineIcon(machine)}
       ${this.renderActivity(machine)}
       <span class="machine-switcher-text">
         <span class="machine-switcher-label"><bdi>${machine.name}</bdi></span>
+        ${hostIdentity === undefined ? null : html`<span class="machine-host"><bdi>${hostIdentity}</bdi></span>`}
       </span>
     `;
     const disconnected = status === "offline" || status === "error" ? "disconnected" : "";
@@ -358,6 +361,8 @@ export class MachineSwitcher extends LitElement implements KeyboardNavigableSect
     .machine-switcher-text { flex: 1 1 auto; min-width: 0; display: grid; gap: 1px; }
     .machine-switcher-kicker { color: var(--pi-muted); font-size: 10px; line-height: 1; text-transform: uppercase; letter-spacing: .02em; }
     .machine-switcher-label { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-size: 12px; font-weight: 600; line-height: 1.2; }
+    /* The host line names the deployment, not the machine: local identity only. */
+    .machine-host { min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--pi-muted); font-size: 10px; line-height: 1.2; }
     .disconnected .machine-switcher-text { opacity: .55; }
     .other-machines-activity { flex: 0 0 auto; display: inline-flex; align-items: center; }
     .machine-chevron { flex: 0 0 auto; color: var(--pi-muted); font-size: 11px; }
