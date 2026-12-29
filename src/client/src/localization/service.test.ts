@@ -104,6 +104,37 @@ describe("localization", () => {
     expect(service.list(["A", "B"])).toBe(new Intl.ListFormat("de-DE").format(["A", "B"]));
   });
 
+  it("reuses Intl formatters and repeated formatted messages", () => {
+    const service = new LocalizationService({ preferences: { language: "en", formatLocale: "de-DE", timeZone: "UTC", hourCycle: "h23" } });
+    const messages = service.registerMessages("cached", definitions);
+    const dateSpy = vi.spyOn(Intl, "DateTimeFormat");
+    const numberSpy = vi.spyOn(Intl, "NumberFormat");
+    const cached = (service as unknown as { formatted: Map<string, string> }).formatted;
+    try {
+      const at = new Date("2026-01-01T17:45:00Z");
+      const date = service.date(at);
+      expect(service.date(at)).toBe(date);
+      expect(dateSpy).toHaveBeenCalledTimes(1);
+      const number = service.number(1200.5);
+      expect(service.number(1200.5)).toBe(number);
+      expect(numberSpy).toHaveBeenCalledTimes(1);
+      const first = messages.t("files", { count: 2 });
+      expect(cached.size).toBe(1);
+      expect(messages.t("files", { count: 2 })).toBe(first);
+      expect(cached.size).toBe(1);
+      // A different argument is a different formatted result.
+      expect(messages.t("files", { count: 3 })).toBe("3 files");
+      expect(cached.size).toBe(2);
+      // Changing format preferences drops the cached formatters.
+      void service.setPreferenceOverrides({ formatLocale: "fr-FR" });
+      expect(cached.size).toBe(0);
+      expect(service.date(at)).toBe(new Intl.DateTimeFormat("fr-FR", { dateStyle: "medium", timeZone: "UTC", hourCycle: "h23" }).format(at));
+    } finally {
+      dateSpy.mockRestore();
+      numberSpy.mockRestore();
+    }
+  });
+
   it("composes lazy catalogs deterministically, falls back by locale, and removes contributions", async () => {
     const { service, messages, diagnostics } = setup();
     const slow = deferred<Record<string, string>>();

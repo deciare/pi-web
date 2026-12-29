@@ -112,6 +112,12 @@ export class LocalizationService {
   private readonly contributions = new Map<string, RegisteredCatalog>();
   private readonly listeners = new Set<() => void>();
   private readonly formats = new Map<string, IntlMessageFormat>();
+  private readonly formatted = new Map<string, string>();
+  private readonly numberFormats = new Map<string, Intl.NumberFormat>();
+  private readonly dateFormats = new Map<string, Intl.DateTimeFormat>();
+  private readonly pluralRuleFormats = new Map<string, Intl.PluralRules>();
+  private readonly relativeTimeFormats = new Map<string, Intl.RelativeTimeFormat>();
+  private readonly listFormats = new Map<string, Intl.ListFormat>();
   private readonly reported = new Set<string>();
   private preferencesRevision = 0;
   private pending: Promise<void> = Promise.resolve();
@@ -168,8 +174,18 @@ export class LocalizationService {
   }
 
   private notify(): void {
-    this.formats.clear();
+    this.clearFormatCaches();
     for (const listener of this.listeners) listener();
+  }
+
+  private clearFormatCaches(): void {
+    this.formats.clear();
+    this.formatted.clear();
+    this.numberFormats.clear();
+    this.dateFormats.clear();
+    this.pluralRuleFormats.clear();
+    this.relativeTimeFormats.clear();
+    this.listFormats.clear();
   }
 
   private report(code: LocalizationDiagnostic["code"], message: string, cause?: unknown): void {
@@ -371,6 +387,7 @@ export class LocalizationService {
       this.report("missing", `${this.current.language}/${namespace}.${key}: using English`);
     }
     const selected = this.isPseudo ? { message: source.message, locale: "en" } : translated ?? { message: source.message, locale: "en" };
+    const valuesKey = formatValuesKey(values);
     const format = (text: string, locale: string): string | TemplateResult | (string | TemplateResult)[] => {
       const cacheKey = JSON.stringify([namespace, key, text, locale, this.isPseudo]);
       let formatter = this.formats.get(cacheKey);
@@ -378,16 +395,29 @@ export class LocalizationService {
         const formatters: Formatters = {
           // FormatJS includes newer Intl option types than our ES2022 lib; pass them through to native Intl.
           // oxlint-disable-next-line typescript/consistent-type-assertions
-          getNumberFormat: (_locale, options) => new Intl.NumberFormat(this.current.formatLocale, options as Intl.NumberFormatOptions),
-          getDateTimeFormat: (_locale, options) => new Intl.DateTimeFormat(this.current.formatLocale, this.dateOptions(options ?? {})),
-          getPluralRules: (pluralLocale, options) => new Intl.PluralRules(pluralLocale, options),
+          getNumberFormat: (_locale, options) => this.numberFormat(this.current.formatLocale, options as Intl.NumberFormatOptions),
+          getDateTimeFormat: (_locale, options) => this.dateFormat(this.current.formatLocale, options ?? {}),
+          getPluralRules: (pluralLocale, options) => this.pluralRules(pluralLocale, options),
         };
         let ast = parse(text);
         if (this.isPseudo) ast = pseudoLocalize(ast, this.current.language === "ar-XB");
         formatter = new IntlMessageFormat(ast, locale, undefined, { formatters });
         this.formats.set(cacheKey, formatter);
       }
-      return formatter.format<TemplateResult>(values);
+      const resultKey = valuesKey === undefined ? undefined : `${cacheKey}\u0000${valuesKey}`;
+      if (resultKey !== undefined) {
+        const cached = this.formatted.get(resultKey);
+        if (cached !== undefined) return cached;
+      }
+      const result = formatter.format<TemplateResult>(values);
+      if (resultKey !== undefined && typeof result === "string") {
+        if (this.formatted.size >= MAX_FORMATTED_MESSAGE_CACHE_ENTRIES) {
+          const oldest = this.formatted.keys().next().value;
+          if (oldest !== undefined) this.formatted.delete(oldest);
+        }
+        this.formatted.set(resultKey, result);
+      }
+      return result;
     };
     try { return format(selected.message, selected.locale); }
     catch (cause) {
@@ -398,19 +428,77 @@ export class LocalizationService {
     }
   }
 
+  private numberFormat(locale: string, options?: Intl.NumberFormatOptions): Intl.NumberFormat {
+    const key = JSON.stringify([locale, options ?? null]);
+    let format = this.numberFormats.get(key);
+    if (format === undefined) {
+      format = new Intl.NumberFormat(locale, options);
+      this.numberFormats.set(key, format);
+    }
+    return format;
+  }
+
+  private dateFormat(locale: string, options: Intl.DateTimeFormatOptions): Intl.DateTimeFormat {
+    const resolved = this.dateOptions(options);
+    const key = JSON.stringify([locale, resolved]);
+    let format = this.dateFormats.get(key);
+    if (format === undefined) {
+      format = new Intl.DateTimeFormat(locale, resolved);
+      this.dateFormats.set(key, format);
+    }
+    return format;
+  }
+
+  private pluralRules(locale: Intl.LocalesArgument, options?: Intl.PluralRulesOptions): Intl.PluralRules {
+    const key = JSON.stringify([locale ?? null, options ?? null]);
+    let rules = this.pluralRuleFormats.get(key);
+    if (rules === undefined) {
+      rules = new Intl.PluralRules(locale, options);
+      this.pluralRuleFormats.set(key, rules);
+    }
+    return rules;
+  }
+
   number(value: number | bigint, options?: Intl.NumberFormatOptions): string {
-    return new Intl.NumberFormat(this.current.formatLocale, options).format(value);
+    return this.numberFormat(this.current.formatLocale, options).format(value);
   }
   date(value: Date | number, options: Intl.DateTimeFormatOptions = { dateStyle: "medium" }): string {
-    return new Intl.DateTimeFormat(this.current.formatLocale, this.dateOptions(options)).format(value);
+    return this.dateFormat(this.current.formatLocale, options).format(value);
   }
   time(value: Date | number, options: Intl.DateTimeFormatOptions = { timeStyle: "short" }): string {
-    return new Intl.DateTimeFormat(this.current.formatLocale, this.dateOptions(options)).format(value);
+    return this.dateFormat(this.current.formatLocale, options).format(value);
   }
   relativeTime(value: number, unit: Intl.RelativeTimeFormatUnit, options: Intl.RelativeTimeFormatOptions = { numeric: "auto" }): string {
-    return new Intl.RelativeTimeFormat(this.current.formatLocale, options).format(value, unit);
+    const key = JSON.stringify([this.current.formatLocale, options]);
+    let format = this.relativeTimeFormats.get(key);
+    if (format === undefined) {
+      format = new Intl.RelativeTimeFormat(this.current.formatLocale, options);
+      this.relativeTimeFormats.set(key, format);
+    }
+    return format.format(value, unit);
   }
   list(values: Iterable<string>, options?: Intl.ListFormatOptions): string {
-    return new Intl.ListFormat(this.current.formatLocale, options).format(values);
+    const key = JSON.stringify([this.current.formatLocale, options ?? null]);
+    let format = this.listFormats.get(key);
+    if (format === undefined) {
+      format = new Intl.ListFormat(this.current.formatLocale, options);
+      this.listFormats.set(key, format);
+    }
+    return format.format(values);
   }
+}
+
+const MAX_FORMATTED_MESSAGE_CACHE_ENTRIES = 512;
+
+/** Primitive message arguments identify a reusable formatted result; rich tags do not. */
+function formatValuesKey(values: MessageValues | undefined): string | undefined {
+  if (values === undefined) return "";
+  const entries: [string, string][] = [];
+  for (const [name, value] of Object.entries(values)) {
+    if (typeof value === "string" || typeof value === "number" || typeof value === "boolean") entries.push([name, `${typeof value}:${String(value)}`]);
+    else if (value instanceof Date) entries.push([name, `date:${String(value.getTime())}`]);
+    else return undefined;
+  }
+  entries.sort(([a], [b]) => (a < b ? -1 : a > b ? 1 : 0));
+  return JSON.stringify(entries);
 }
