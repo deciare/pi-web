@@ -22,7 +22,7 @@ import { MOBILE_PROMPT_ENTER_MEDIA_QUERY, shouldUsePromptEnterShiftShortcut } fr
 import { composerSendShortcut, matchesComposerSend } from "../composerShortcuts";
 import { normalizeShortcut, type ShortcutPreferenceConfig } from "../keyboardShortcuts";
 import { promptEditorStyles, type CompletionItem } from "./shared";
-import { renderAttachIcon, renderCameraIcon, renderPhotosIcon, renderSendIcon, renderQueueIcon, renderSteerIcon, renderStopIcon, renderThinkingGauge } from "./promptEditorIcons";
+import { renderAttachIcon, renderCameraIcon, renderPhotosIcon, renderSendIcon, renderQueueIcon, renderSteerIcon, renderStopIcon, renderThinkingGauge, renderToolsIcon } from "./promptEditorIcons";
 import { AnchoredPopupController } from "./anchoredPopup";
 import { thinkingGauge, thinkingLevelLabel } from "../../../shared/thinkingLevels";
 import "./AutocompleteMenu";
@@ -94,6 +94,7 @@ export class PromptEditor extends LitElement {
   @property({ attribute: false }) onStop?: () => void;
   @property({ attribute: false }) onSelectModel?: () => void;
   @property({ attribute: false }) onSelectThinking?: () => void;
+  @property({ attribute: false }) onSelectTools?: () => void;
   @property({ attribute: false }) availableThinkingLevels: readonly string[] = [];
   @query(".markdown-editor") private editorHost?: HTMLDivElement;
   @query(".attachment-input") private attachmentInput?: HTMLInputElement;
@@ -351,6 +352,11 @@ export class PromptEditor extends LitElement {
         <div class="ui-toolbar-group ui-toolbar-group--bounded ui-composer-settings">
           <button class="ui-button select-model" data-composer-action="model" aria-label=${modelName} title=${`${messages.t("selectModel")}: ${modelName}`} @click=${() => this.onSelectModel?.()}><bdi dir="ltr">${provider === "" ? nothing : html`<span class="model-provider">${provider}<span class="model-separator">/</span></span>`}<span class="model-id"><bdi dir="ltr">${model}</bdi></span></bdi></button>
           <button class="ui-button ui-button--icon select-thinking icon-button" data-composer-action="thinking" title=${messages.t("thinking", { level: thinkingLevelLabel(status.thinkingLevel) })} aria-label=${messages.t("thinking", { level: thinkingLevelLabel(status.thinkingLevel) })} @click=${() => this.onSelectThinking?.()}>${renderThinkingGauge(thinkingGauge(status.thinkingLevel, this.availableThinkingLevels))}</button>
+          ${this.onSelectTools === undefined ? nothing : (() => {
+            const tools = status.tools;
+            const label = tools === undefined ? messages.t("toolsUnavailable") : messages.t("tools", { active: tools.active, total: tools.total });
+            return html`<button class="ui-button ui-button--icon select-tools icon-button" data-composer-action="tools" title=${label} aria-label=${label} @click=${() => this.onSelectTools?.()}>${renderToolsIcon(tools !== undefined && tools.active < tools.total)}</button>`;
+          })()}
           ${this.mountedModelControls.length === 0 ? nothing : html`
             <div class="ui-toolbar-group composer-model-controls">${this.mountedModelControls}</div>
           `}
@@ -831,7 +837,7 @@ export class PromptEditor extends LitElement {
   static override styles = promptEditorStyles;
 }
 
-// The status fields used here identify the session, model and thinking level.
+// The status fields used here identify the session, model, thinking level and tool summary.
 // Everything else the editor
 // cares about (canSteer/canStop/isCompacting/sending) is passed as a separate
 // property that Lit already diffs by value. Comparing just these fields lets us
@@ -842,7 +848,9 @@ function sessionStatusRenderEqual(a: SessionStatus | undefined, b: SessionStatus
   return a.sessionId === b.sessionId
     && a.model?.id === b.model?.id
     && a.model?.provider === b.model?.provider
-    && a.thinkingLevel === b.thinkingLevel;
+    && a.thinkingLevel === b.thinkingLevel
+    && a.tools?.active === b.tools?.active
+    && a.tools?.total === b.tools?.total;
 }
 
 function draftStorageKey(machineId: unknown, sessionId: unknown): string | undefined {

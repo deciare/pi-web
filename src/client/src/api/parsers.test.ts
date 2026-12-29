@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { ASK_USER_COMMENT_MAX_LENGTH, ASK_USER_CONTEXT_MAX_LENGTH, ASK_USER_TEXT_MAX_LENGTH, EXTENSION_DIALOG_TEXT_MAX_LENGTH, SESSION_NOTIFICATION_LIMIT, SESSION_NOTIFICATION_MESSAGE_BYTES, SESSION_UNREAD_CATALOG_ID_MAX_LENGTH } from "../../../shared/apiTypes";
-import { parseAskUserRequest, parseAskUserOutcome, parseAuthProvidersResponse, parseCommandResult, parseExtensionDialogCloseResponse, parseFileContentResponse, parseFileSuggestion, parseMachine, parseMachineRuntime, parseMessagePage, parseMcpAuthServersResponse, parseOAuthFlowState, parsePiPackageMutationResponse, parsePiPackagesResponse, parsePiWebConfigResponse, parsePiWebPluginsResponse, parsePiWebRuntimeResponse, parsePiWebStatusResponse, parseRealtimeStreamEvent, parseSessionBulkArchiveResponse, parseSessionBulkDeleteArchivedResponse, parseSessionCleanupExecuteResponse, parseSessionCleanupPreviewResponse, parseSessionInfo, parseSessionModelCatalogResponse, parseSessionNotificationInboxEvent, parseSessionNotificationInboxSnapshot, parseSessionStartupProgressEvent, parseSessionStatus, parseSessionStreamEvent, parseSessionStreamSnapshot, parseSessionTreeForkResult, parseSessionTreeNavigateResult, parseSessionTreeSnapshot, parseSessionUnreadCatalogSnapshot, parseSessionUnreadEvent, parseSlashCommand, parseWorkspace, parseWorkspaceProviderResolution } from "./parsers";
+import { parseAskUserRequest, parseAskUserOutcome, parseAuthProvidersResponse, parseCommandResult, parseExtensionDialogCloseResponse, parseFileContentResponse, parseFileSuggestion, parseMachine, parseMachineRuntime, parseMessagePage, parseMcpAuthServersResponse, parseOAuthFlowState, parsePiPackageMutationResponse, parsePiPackagesResponse, parsePiWebConfigResponse, parsePiWebPluginsResponse, parsePiWebRuntimeResponse, parsePiWebStatusResponse, parseRealtimeStreamEvent, parseSessionBulkArchiveResponse, parseSessionBulkDeleteArchivedResponse, parseSessionCleanupExecuteResponse, parseSessionCleanupPreviewResponse, parseSessionInfo, parseSessionModelCatalogResponse, parseSessionNotificationInboxEvent, parseSessionNotificationInboxSnapshot, parseSessionStartupProgressEvent, parseSessionStatus, parseSessionStreamEvent, parseSessionStreamSnapshot, parseSessionToolsResponse, parseSessionTreeForkResult, parseSessionTreeNavigateResult, parseSessionTreeSnapshot, parseSessionUnreadCatalogSnapshot, parseSessionUnreadEvent, parseSlashCommand, parseWorkspace, parseWorkspaceProviderResolution } from "./parsers";
 
 const legacyActivityWarning = {
   severity: "info", source: "PI-WEB",
@@ -1270,7 +1270,27 @@ describe("API parsers", () => {
     expect(parseCommandResult({ type: "tree", tree })).toEqual({ type: "tree", tree });
     expect(parseCommandResult({ type: "moveSession" })).toEqual({ type: "moveSession" });
     expect(parseCommandResult({ type: "done", message: "ok", promptDraft: "resend me" })).toEqual({ type: "done", message: "ok", promptDraft: "resend me" });
+    expect(parseCommandResult({ type: "tools" })).toEqual({ type: "tools" });
     expect(() => parseCommandResult({ type: "later" })).toThrow("Invalid command result type");
+  });
+
+  it("parses session tools responses and the status tool summary", () => {
+    const response = {
+      sessionId: "s1",
+      tools: [
+        { name: "read", description: "Read a file", active: true, available: true, wanted: false, defaultDisabled: false },
+        { name: "find", description: "Find files", active: false, available: true, wanted: false, defaultDisabled: true },
+        { name: "ghost", description: "", active: false, available: false, wanted: true, defaultDisabled: false },
+      ],
+    };
+    expect(parseSessionToolsResponse(response)).toEqual(response);
+    expect(parseSessionToolsResponse({ sessionId: "s1", tools: [{ name: "read", description: "", active: false, available: true }] }).tools[0]).toMatchObject({ wanted: false, defaultDisabled: false });
+    expect(() => parseSessionToolsResponse({ sessionId: "s1", tools: [{ name: "read", description: "", active: "yes", available: true }] })).toThrow();
+    expect(() => parseSessionToolsResponse({ sessionId: "s1", tools: [{ name: "read", description: "", active: false, available: true, wanted: "yes" }] })).toThrow();
+    expect(() => parseSessionToolsResponse({ sessionId: "s1", tools: [{ name: "read", description: "", active: false, available: true, defaultDisabled: "yes" }] })).toThrow();
+    expect(parseSessionStatus({ ...statusWire(), tools: { active: 2, total: 3 } }).tools).toEqual({ active: 2, total: 3 });
+    expect(parseSessionStatus(statusWire()).tools).toBeUndefined();
+    expect(() => parseSessionStatus({ ...statusWire(), tools: { active: -1, total: 2 } })).toThrow();
   });
 
   it("strictly parses session tree snapshots and navigation results", () => {

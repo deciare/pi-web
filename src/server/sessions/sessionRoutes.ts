@@ -352,6 +352,30 @@ export function registerSessionRoutes(app: FastifyInstance, sessions: SessionRou
     }
   });
 
+  app.get<{ Params: { sessionId: string }; Querystring: SessionQuery }>(`${prefix}/sessions/:sessionId/tools`, async (request, reply) => {
+    const ref = sessionRefFromQueryOr400(request.params.sessionId, request.query, reply);
+    if (ref === undefined) return reply;
+    try {
+      return await sessions.sessionTools(ref);
+    } catch (error) {
+      return reply.code(404).send({ error: errorMessage(error) });
+    }
+  });
+
+  app.post<{ Params: { sessionId: string }; Body: { cwd?: unknown; active?: unknown; wanted?: unknown } | undefined }>(`${prefix}/sessions/:sessionId/tools`, async (request, reply) => {
+    try {
+      const body = optionalRecord(request.body);
+      const active = requireToolNameList(body["active"], "active");
+      const wanted = body["wanted"] === undefined ? undefined : requireToolNameList(body["wanted"], "wanted");
+      return await sessions.setSessionTools(
+        sessionRefFromBody(request.params.sessionId, body),
+        { active, ...(wanted === undefined ? {} : { wanted }) },
+      );
+    } catch (error) {
+      return reply.code(mutationErrorStatus(error)).send({ error: errorMessage(error) });
+    }
+  });
+
   app.post<{ Params: { sessionId: string }; Body: { cwd?: unknown; name?: unknown } | undefined }>(`${prefix}/sessions/:sessionId/name`, async (request, reply) => {
     try {
       const body = optionalRecord(request.body);
@@ -836,6 +860,13 @@ function isSessionModelScopeMode(value: unknown): value is SessionModelScopeMode
 
 function errorMessage(error: unknown): string {
   return error instanceof Error ? error.message : String(error);
+}
+
+function requireToolNameList(value: unknown, field: string): string[] {
+  if (!Array.isArray(value) || value.some((name: unknown) => typeof name !== "string")) {
+    throw new Error(`${field} must be an array of tool names`);
+  }
+  return value.filter((name: unknown): name is string => typeof name === "string");
 }
 
 function mutationErrorStatus(error: unknown): 400 | 404 {

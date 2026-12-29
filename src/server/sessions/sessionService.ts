@@ -15,6 +15,8 @@ import type {
   SessionModelCatalogResponse,
   SessionDefaults,
   SessionDefaultsUpdate,
+  SessionToolsResponse,
+  SessionToolsUpdate,
   SessionUnreadAcknowledgeRequest,
   SessionUnreadCatalogSnapshot,
 } from "../../shared/apiTypes.js";
@@ -91,6 +93,10 @@ export interface SessionRouteService {
   availableThinkingLevels(ref: SessionRouteRef): Promise<ClientThinkingLevel[]>;
   setThinkingLevel(ref: SessionRouteRef, level: string): Promise<ClientSessionStatus>;
   cycleThinkingLevel(ref: SessionRouteRef): Promise<ClientSessionStatus>;
+  /** The session's declarable tools with their current on/off state. */
+  sessionTools(ref: SessionRouteRef): Promise<SessionToolsResponse>;
+  /** Replace the session's active tool set and record the change on its transcript. */
+  setSessionTools(ref: SessionRouteRef, update: SessionToolsUpdate): Promise<SessionToolsResponse>;
   setSessionName(ref: SessionRouteRef, name: unknown): Promise<void>;
   commands(ref: SessionRouteRef): Promise<ClientCommand[]>;
   prompt(ref: SessionRouteRef, text: unknown, streamingBehavior?: unknown, attachments?: unknown): Promise<void>;

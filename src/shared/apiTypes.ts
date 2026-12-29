@@ -1329,6 +1329,8 @@ export interface SessionStatus {
   recentlyActiveElsewhere?: boolean;
   model?: SessionModel;
   thinkingLevel?: string;
+  /** Tool-availability counts; absent when the runtime cannot report its tool registry. */
+  tools?: SessionToolsSummary;
   isStreaming: boolean;
   /**
    * ISO timestamp of the latest agent progress observed in this runtime, if any.
@@ -1360,6 +1362,38 @@ export interface SessionStatus {
   pendingDialogs?: PendingExtensionDialog[];
   /** Latest tree-generated input, retained while hosted by this daemon. Applying it is a client choice. */
   suggestedInput?: string;
+}
+
+/** Compact tool-availability counts for the session's tool control. */
+export interface SessionToolsSummary {
+  /** Default-enabled tools declared to the model right now. */
+  active: number;
+  /** Default-enabled tools plus declared or asserted tools the runtime has not loaded. */
+  total: number;
+}
+
+export interface SessionToolInfo {
+  name: string;
+  description: string;
+  /** Declared to the model right now. */
+  active: boolean;
+  /** Registered in the current runtime; an unavailable tool cannot be activated yet, only asserted. */
+  available: boolean;
+  /** Asserted to be enabled; an unloaded tool with this flag is enabled when its provider registers. */
+  wanted: boolean;
+  /** Off in a fresh session: a base tool outside the default selection, or a `defaultActive: false` tool. */
+  defaultDisabled: boolean;
+}
+
+export interface SessionToolsResponse {
+  sessionId: string;
+  tools: SessionToolInfo[];
+}
+
+/** Body of a session tool update: the active set, plus assertions for tools the runtime has not loaded. */
+export interface SessionToolsUpdate {
+  active: string[];
+  wanted?: string[];
 }
 
 export interface SlashCommand {
@@ -1546,6 +1580,7 @@ export type CommandResult =
   | { type: "tree"; tree: SessionTreeSnapshot }
   /** Asks the browser to open the move-session dialog for the selected session. */
   | { type: "moveSession" }
+  | { type: "tools" }
   | { type: "unsupported"; message: string; presentation?: CommandResultPresentation };
 
 /**

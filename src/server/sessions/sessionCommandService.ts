@@ -123,6 +123,8 @@ export class SessionCommandService<TSession extends CommandSession = CommandSess
     if (name === "name") return this.nameSession(active, rest);
     if (name === "compact") return this.compact(session, rest);
     if (name === "reload") return this.reload(session);
+    // The browser opens the tools dialog from this result and reads /tools.
+    if (name === "tools") return { type: "tools" };
     if (name === "clone") return this.clone(active);
     if (name === "fork") return this.fork(active);
     if (name === "tree") return this.tree(session);

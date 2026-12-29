@@ -23,6 +23,8 @@ import type {
   SessionRef,
   SessionStatus,
   SessionStreamSnapshot,
+  SessionToolsResponse,
+  SessionToolsUpdate,
   SessionTreeForkRequest,
   SessionTreeForkResult,
   SessionTreeNavigateRequest,
@@ -1506,6 +1508,37 @@ describe("session routes", () => {
       await routeApp.close();
     }
   });
+
+  it("reads and replaces a session's active tools", async () => {
+    const routeApp = Fastify({ logger: false });
+    await routeApp.register(fastifyWebsocket);
+    const eventHub = new SessionEventHub();
+    const routeService = new CapturingRouteSessionService();
+    registerSessionRoutes(routeApp, routeService, eventHub);
+
+    try {
+      const requestCwd = resolve("/repo");
+      routeService.sessionToolsResponse = { sessionId: "session-1", tools: [{ name: "read", description: "Read a file", active: true, available: true, wanted: false, defaultDisabled: false }] };
+      const listed = await routeApp.inject({ method: "GET", url: `/sessions/session-1/tools?cwd=${encodeURIComponent(requestCwd)}` });
+      const updated = await routeApp.inject({ method: "POST", url: "/sessions/session-1/tools", payload: { cwd: requestCwd, active: ["read", "memory_search"], wanted: ["ghost_tool"] } });
+      const malformed = await routeApp.inject({ method: "POST", url: "/sessions/session-1/tools", payload: { cwd: requestCwd, active: ["read", 3] } });
+      const malformedWanted = await routeApp.inject({ method: "POST", url: "/sessions/session-1/tools", payload: { cwd: requestCwd, active: ["read"], wanted: [3] } });
+
+      expect(listed.statusCode).toBe(200);
+      expect(listed.json()).toEqual(routeService.sessionToolsResponse);
+      expect(updated.statusCode).toBe(200);
+      expect(updated.json()).toEqual(routeService.sessionToolsResponse);
+      expect(malformed.statusCode).toBe(400);
+      expect(malformed.json()).toEqual({ error: "active must be an array of tool names" });
+      expect(malformedWanted.statusCode).toBe(400);
+      expect(malformedWanted.json()).toEqual({ error: "wanted must be an array of tool names" });
+      expect(routeService.sessionToolsCalls).toEqual([{ id: "session-1", cwd: requestCwd }]);
+      expect(routeService.setSessionToolsCalls).toEqual([{ lookup: { id: "session-1", cwd: requestCwd }, update: { active: ["read", "memory_search"], wanted: ["ghost_tool"] } }]);
+    } finally {
+      await routeService.dispose();
+      await routeApp.close();
+    }
+  });
 });
 
 class CapturingRouteSessionService implements SessionRouteService {
@@ -1758,6 +1791,19 @@ class CapturingRouteSessionService implements SessionRouteService {
   availableThinkingLevels(): Promise<[]> { return Promise.resolve([]); }
   setThinkingLevel(): never { throw unusedRouteMethod("setThinkingLevel"); }
   cycleThinkingLevel(): never { throw unusedRouteMethod("cycleThinkingLevel"); }
+  sessionToolsCalls: SessionRouteRef[] = [];
+  sessionToolsResponse: SessionToolsResponse = { sessionId: "session-1", tools: [] };
+  sessionTools(lookup: SessionRouteRef): Promise<SessionToolsResponse> {
+    this.sessionToolsCalls.push(lookup);
+    return Promise.resolve(this.sessionToolsResponse);
+  }
+  setSessionToolsCalls: { lookup: SessionRouteRef; update: SessionToolsUpdate }[] = [];
+  setSessionToolsError: Error | undefined;
+  setSessionTools(lookup: SessionRouteRef, update: SessionToolsUpdate): Promise<SessionToolsResponse> {
+    this.setSessionToolsCalls.push({ lookup, update });
+    if (this.setSessionToolsError !== undefined) return Promise.reject(this.setSessionToolsError);
+    return Promise.resolve(this.sessionToolsResponse);
+  }
   commands(): Promise<[]> { return Promise.resolve([]); }
 
   prompt(lookup: SessionRouteRef, text: unknown, _streamingBehavior?: unknown, attachments?: unknown): Promise<void> {

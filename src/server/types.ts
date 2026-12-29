@@ -15,6 +15,8 @@ export type {
   SessionStreamSnapshot,
   SessionTranscriptSnapshot,
   SessionStatus as ClientSessionStatus,
+  SessionToolsResponse as ClientSessionToolsResponse,
+  SessionToolInfo as ClientSessionToolInfo,
   SessionModel as ClientSessionModel,
   SessionModelCatalogEntry as ClientSessionModelCatalogEntry,
   ThinkingLevel as ClientThinkingLevel,

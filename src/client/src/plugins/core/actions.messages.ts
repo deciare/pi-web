@@ -44,6 +44,8 @@ export default {
   model_select_description: message("Choose the model for the selected session", "Core action model.select: description"),
   thinking_select_title: message("Select Thinking Level", "Core action thinking.select: title"),
   thinking_select_description: message("Choose the thinking level for the selected session", "Core action thinking.select: description"),
+  tools_select_title: message("Session Tools", "Core action tools.select: title"),
+  tools_select_description: message("Enable or disable tools for the selected session", "Core action tools.select: description"),
   session_archive_title: message("Archive Session", "Core action session.archive: title"),
   session_archive_description: message("Archive the selected session", "Core action session.archive: description"),
   session_archiveWithDescendants_title: message("Archive with descendants", "Core action session.archive-with-descendants: title"),

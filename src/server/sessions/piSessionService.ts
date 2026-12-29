@@ -93,6 +93,10 @@ import type {
   SessionNotificationInboxSnapshot,
   SessionModelScopeMode,
   SessionModelCatalogResponse,
+  SessionToolInfo,
+  SessionToolsResponse,
+  SessionToolsSummary,
+  SessionToolsUpdate,
   SessionUnreadAcknowledgeRequest,
   SessionUnreadCatalogSnapshot,
   SessionWarning,
@@ -435,6 +439,18 @@ export interface PiSessionManager {
   getHeader?(): { parentSession?: string; timestamp?: string } | null | undefined;
   appendCustomEntry?(customType: string, data?: unknown): string;
   appendSessionInfo?(name: string): string;
+  /** Append a durable message entry (used for the tool-loadout system message). */
+  appendMessage?(message: unknown): string;
+}
+
+/** The subset of a registered tool the session tool control needs. */
+export interface SessionToolRecord {
+  name: string;
+  description?: string | undefined;
+  exposure?: string | undefined;
+  parameters?: unknown;
+  constrainedSampling?: unknown;
+  defaultActive?: boolean | undefined;
 }
 
 export interface PiSessionManagerGateway {
@@ -530,6 +546,8 @@ export interface PiAgentSession {
     getEnabledModels(): string[] | undefined;
     getProjectSettings?(): object;
     setEnabledModels(patterns: string[] | undefined): void;
+    /** Resolved `defaultTools` selection, or undefined when no settings layer sets it. */
+    getDefaultTools?(): string[] | undefined;
   };
   sessionManager: PiSessionManager;
   scopedModels: readonly { model: AgentModel; thinkingLevel?: ClientThinkingLevel }[];
@@ -550,6 +568,13 @@ export interface PiAgentSession {
   model: AgentModel | undefined;
   readonly routedModel?: { model: AgentModel } | undefined;
   thinkingLevel: ClientThinkingLevel;
+  /** Tool loadout: the declared tool names, the registry, and switching the active set. */
+  getActiveToolNames(): string[];
+  getAllTools(): readonly SessionToolRecord[];
+  getToolDefinition?(name: string): SessionToolRecord | undefined;
+  setActiveToolsByName(toolNames: string[]): void;
+  /** Re-read the agent's finalized messages from the session projection. */
+  refreshContext(): void;
   isStreaming: boolean;
   isCompacting: boolean;
   isBashRunning: boolean;
@@ -3347,6 +3372,86 @@ export class PiSessionService implements SessionRouteService {
     return this.statusFromSession(session);
   }
 
+  async sessionTools(ref: PiSessionRef): Promise<SessionToolsResponse> {
+    const session = await this.getOrOpen(ref);
+    if (this.reconcileWantedTools(session)) this.publishStatus(session);
+    return sessionToolsResponse(session);
+  }
+
+  /**
+   * Replace the session's active tool set and record the change on its transcript.
+   * Pi's `setActiveToolsByName` only changes the in-memory loadout; the transcript
+   * declaration is what a later runtime build replays, so the delta is appended
+   * here instead of waiting for the next request. `wanted` names are tools the
+   * user asserted should be enabled but that may not be loaded; they are kept in
+   * a `pi-web.tools.wanted` custom entry (ignored by Pi) and enabled when the
+   * runtime registers them. Refused while the session has active work.
+   */
+  async setSessionTools(ref: PiSessionRef, update: SessionToolsUpdate): Promise<SessionToolsResponse> {
+    await this.assertWritable(ref);
+    const session = await this.getOrOpen(ref);
+    this.assertTreeNavigationInactive(session, "change the session's tools");
+    if (this.hasActiveWork(session)) throw new Error("Stop current session activity before changing the session's tools");
+    const active = update.active;
+    if (!Array.isArray(active) || active.some((name) => typeof name !== "string")) {
+      throw new Error("active must be an array of tool names");
+    }
+    const wanted = update.wanted ?? [];
+    if (!Array.isArray(wanted) || wanted.some((name) => typeof name !== "string")) {
+      throw new Error("wanted must be an array of tool names");
+    }
+    const records = new Map(sessionToolRecords(session).map((tool) => [tool.name, tool]));
+    const requested: string[] = [];
+    const seen = new Set<string>();
+    for (const name of active) {
+      if (seen.has(name)) continue;
+      if (!records.has(name)) throw new Error(`Tool is not available in this session: ${name}`);
+      seen.add(name);
+      requested.push(name);
+    }
+    const wantedBefore = readWantedTools(session);
+    const known = new Set([...records.keys(), ...declaredToolNames(session), ...wantedBefore]);
+    const wantedNames: string[] = [];
+    const wantedSeen = new Set<string>();
+    for (const name of wanted) {
+      if (wantedSeen.has(name)) continue;
+      if (!known.has(name)) throw new Error(`Tool is not available in this session: ${name}`);
+      wantedSeen.add(name);
+      wantedNames.push(name);
+    }
+    // A wanted tool that is registered now can be enabled immediately.
+    const wantedAvailable = wantedNames.filter((name) => records.has(name));
+    const wantedPending = wantedNames.filter((name) => !records.has(name));
+    const declaredBefore = declaredToolNames(session);
+    session.setActiveToolsByName([...requested, ...wantedAvailable]);
+    persistToolLoadout(session, declaredBefore, session.getActiveToolNames(), records);
+    if (!sameNameSet(wantedPending, wantedBefore)) writeWantedTools(session, wantedPending);
+    this.publishStatus(session);
+    return sessionToolsResponse(session);
+  }
+
+  /**
+   * Enable asserted tools that the runtime registered since the assertion was made
+   * and drop the fulfilled assertions. Returns whether an assertion was fulfilled.
+   */
+  private reconcileWantedTools(session: PiAgentSession): boolean {
+    if (this.hasActiveWork(session)) return false;
+    const wanted = readWantedTools(session);
+    if (wanted.length === 0) return false;
+    const records = new Map(sessionToolRecords(session).map((tool) => [tool.name, tool]));
+    const availableNow = wanted.filter((name) => records.has(name));
+    if (availableNow.length === 0) return false;
+    const active = new Set(session.getActiveToolNames());
+    const missing = availableNow.filter((name) => !active.has(name));
+    if (missing.length > 0) {
+      const declaredBefore = declaredToolNames(session);
+      session.setActiveToolsByName([...session.getActiveToolNames(), ...missing]);
+      persistToolLoadout(session, declaredBefore, session.getActiveToolNames(), records);
+    }
+    writeWantedTools(session, wanted.filter((name) => !records.has(name)));
+    return true;
+  }
+
   /** Persist the session display name without treating it as agent activity. */
   async setSessionName(ref: PiSessionRef, value: unknown): Promise<void> {
     const name = normalizeSessionDisplayName(value);
@@ -3962,6 +4067,12 @@ export class PiSessionService implements SessionRouteService {
           });
           if (candidateGeneration !== undefined) {
             this.publishNotificationMutations(this.notificationStore.commitReplacement(candidateGeneration));
+          }
+          // Reload reloads extensions, so an asserted tool may be registered now.
+          try {
+            this.reconcileWantedTools(session);
+          } catch (error: unknown) {
+            this.logger.info({ sessionId: session.sessionId, err: error }, "failed to enable asserted session tools");
           }
           this.publishActivity(session, { kind: "reloaded" }, "idle");
           this.publishStatus(session);
@@ -5193,6 +5304,13 @@ export class PiSessionService implements SessionRouteService {
         }
       });
       startupSignal?.throwIfAborted();
+      // A runtime built with a previously missing provider registers its tools
+      // during startup; fulfill any asserted enablement now.
+      try {
+        this.reconcileWantedTools(runtime.session);
+      } catch (error: unknown) {
+        this.logger.info({ sessionId: runtime.session.sessionId, err: error }, "failed to enable asserted session tools");
+      }
       this.active.set(runtime.session.sessionId, active);
       if (notificationOwnership === "replacement" && notificationGeneration !== undefined) {
         this.publishNotificationMutations(this.notificationStore.commitReplacement(notificationGeneration));
@@ -6340,6 +6458,7 @@ export class PiSessionService implements SessionRouteService {
       interventionRequired: this.interventionRequired(session) || pendingDialogs.length > 0,
       ...(model === undefined ? {} : { model }),
       thinkingLevel: session.thinkingLevel,
+      tools: sessionToolsSummary(session),
       isStreaming: session.isStreaming,
       ...(lastAgentProgressAt === undefined ? {} : { lastAgentProgressAt }),
       isCompacting: session.isCompacting,
@@ -6908,6 +7027,199 @@ function transcriptMessageCount(entries: readonly unknown[]): number {
     if (isRecord(entry) && entry["type"] === "message") count += 1;
   }
   return count;
+}
+
+/** Pi-web custom entry recording tools asserted to be enabled once the runtime registers them. */
+const TOOLS_WANTED_CUSTOM_TYPE = "pi-web.tools.wanted";
+
+/** Names asserted to be enabled, folded from the branch's `pi-web.tools.wanted` entries (last wins). */
+function readWantedTools(session: PiAgentSession): string[] {
+  let names: string[] = [];
+  for (const entry of session.sessionManager.getBranch()) {
+    if (!isRecord(entry) || entry["type"] !== "custom" || entry["customType"] !== TOOLS_WANTED_CUSTOM_TYPE) continue;
+    const data = entry["data"];
+    if (!isRecord(data) || !Array.isArray(data["names"])) continue;
+    names = data["names"].filter((name): name is string => typeof name === "string");
+  }
+  return names;
+}
+
+function writeWantedTools(session: PiAgentSession, names: readonly string[]): void {
+  session.sessionManager.appendCustomEntry?.(TOOLS_WANTED_CUSTOM_TYPE, { version: 1, names: [...names] });
+}
+
+function sameNameSet(left: readonly string[], right: readonly string[]): boolean {
+  const set = new Set(left);
+  return set.size === right.length && right.every((name) => set.has(name));
+}
+
+/** Pi's base tool names: their activation follows the default tool selection, not `defaultActive`. */
+const BASE_TOOL_NAMES: ReadonlySet<string> = new Set(["read", "bash", "powershell", "edit", "write", "grep", "find", "ls"]);
+
+/** Pi's fallback default tool selection when no `defaultTools` setting is present. */
+const DEFAULT_BASE_TOOL_NAMES: readonly string[] = ["read", "bash", "edit", "write"];
+
+/** The resolved default tool selection a freshly created session would start with. */
+function defaultToolNames(session: PiAgentSession): ReadonlySet<string> {
+  return new Set(session.settingsManager.getDefaultTools?.() ?? DEFAULT_BASE_TOOL_NAMES);
+}
+
+/**
+ * Whether a registered declarable tool is enabled in a fresh session: base tools when
+ * named by the default selection, extension/custom tools unless `defaultActive: false`.
+ */
+function isDefaultEnabledTool(record: SessionToolRecord, defaults: ReadonlySet<string>): boolean {
+  if (record.defaultActive === false) return false;
+  if (defaults.has(record.name)) return true;
+  return !BASE_TOOL_NAMES.has(record.name);
+}
+
+/** Pi exposures whose tools are declared to the model and can be switched on and off. */
+function isDeclarableToolExposure(exposure: string | undefined): boolean {
+  return exposure === undefined || exposure === "direct" || exposure === "model-only";
+}
+
+/** Registered declarable tools, with the full definition's declaration fields when available. */
+function sessionToolRecords(session: PiAgentSession): SessionToolRecord[] {
+  const records: SessionToolRecord[] = [];
+  const seen = new Set<string>();
+  for (const tool of session.getAllTools()) {
+    if (seen.has(tool.name) || !isDeclarableToolExposure(tool.exposure)) continue;
+    seen.add(tool.name);
+    const definition = session.getToolDefinition?.(tool.name);
+    records.push({
+      name: tool.name,
+      description: definition?.description ?? tool.description,
+      exposure: tool.exposure,
+      parameters: definition?.parameters ?? tool.parameters,
+      defaultActive: definition?.defaultActive,
+      ...(definition?.constrainedSampling === undefined ? {} : { constrainedSampling: definition.constrainedSampling }),
+    });
+  }
+  return records;
+}
+
+/** Names the current context's system messages declare active (removals then additions, as Pi replays them). */
+function declaredToolNames(session: PiAgentSession): string[] {
+  const names = new Set<string>();
+  for (const message of session.messages) {
+    if (!isRecord(message) || message["role"] !== "system") continue;
+    const removed = message["toolsRemoved"];
+    if (Array.isArray(removed)) {
+      for (const tool of removed) {
+        if (isRecord(tool) && typeof tool["name"] === "string") names.delete(tool["name"]);
+      }
+    }
+    const added = message["toolsAdded"];
+    if (Array.isArray(added)) {
+      for (const tool of added) {
+        if (isRecord(tool) && typeof tool["name"] === "string") names.add(tool["name"]);
+      }
+    }
+  }
+  return [...names];
+}
+
+function sessionToolsResponse(session: PiAgentSession): SessionToolsResponse {
+  const active = new Set(session.getActiveToolNames());
+  const wanted = new Set(readWantedTools(session));
+  const defaults = defaultToolNames(session);
+  const tools: SessionToolInfo[] = [];
+  const seen = new Set<string>();
+  for (const record of sessionToolRecords(session)) {
+    seen.add(record.name);
+    tools.push({
+      name: record.name,
+      description: typeof record.description === "string" ? record.description : "",
+      active: active.has(record.name),
+      available: true,
+      wanted: false,
+      defaultDisabled: !isDefaultEnabledTool(record, defaults),
+    });
+  }
+  // Unloaded names are listed whether the transcript still declares them or only
+  // an assertion remembers them (the loop removes an absent tool on the next run).
+  for (const name of [...declaredToolNames(session), ...wanted]) {
+    if (seen.has(name)) continue;
+    seen.add(name);
+    tools.push({ name, description: "", active: false, available: false, wanted: wanted.has(name), defaultDisabled: false });
+  }
+  tools.sort((left, right) => left.name.localeCompare(right.name));
+  return { sessionId: session.sessionId, tools };
+}
+
+/**
+ * Default-enabled tools against what the session has active, plus declared or asserted
+ * names the runtime has not loaded. Default-disabled tools (base tools outside the
+ * default selection, `defaultActive: false` tools) are excluded: leaving them off is
+ * their normal state and must not read as a missing tool.
+ */
+function sessionToolsSummary(session: PiAgentSession): SessionToolsSummary {
+  const active = new Set(session.getActiveToolNames());
+  const records = sessionToolRecords(session);
+  const defaults = defaultToolNames(session);
+  const registered = new Set(records.map((record) => record.name));
+  const baseline = new Set<string>();
+  for (const record of records) {
+    if (isDefaultEnabledTool(record, defaults)) baseline.add(record.name);
+  }
+  const pending = new Set<string>();
+  // Only the context's declared names: assertions live in branch entries, and the
+  // status projection stays free of branch reads (it runs on every publish).
+  for (const name of declaredToolNames(session)) {
+    if (!registered.has(name)) pending.add(name);
+  }
+  let activeCount = 0;
+  for (const name of baseline) if (active.has(name)) activeCount += 1;
+  return { active: activeCount, total: baseline.size + pending.size };
+}
+
+/** A `toolsAdded` declaration in the shape Pi's transcript comparison expects. */
+function toolDeclaration(record: SessionToolRecord): { name: string; description: string; parameters: unknown; constrainedSampling?: unknown } {
+  const parameters: unknown = record.parameters === undefined ? { type: "object", properties: {} } : JSON.parse(JSON.stringify(record.parameters));
+  return {
+    name: record.name,
+    description: typeof record.description === "string" ? record.description : "",
+    parameters,
+    ...(record.constrainedSampling === undefined ? {} : { constrainedSampling: record.constrainedSampling }),
+  };
+}
+
+/**
+ * Append a tool-loadout system message when the active set differs from what the
+ * transcript declares, then re-read the agent's messages from the projection so
+ * the next request's tool declaration diff sees the same state. Skips lightweight
+ * sessions whose manager keeps no messages.
+ */
+function persistToolLoadout(
+  session: PiAgentSession,
+  declaredBefore: readonly string[],
+  active: readonly string[],
+  records: ReadonlyMap<string, SessionToolRecord>,
+): void {
+  const manager = session.sessionManager;
+  if (typeof manager.appendMessage !== "function" || typeof session.refreshContext !== "function") return;
+  const previous = new Set(declaredBefore);
+  const activeSet = new Set(active);
+  // Only registered tools can be switched off. A declared name with no record is
+  // one the runtime has not loaded (pending): leave its declaration alone so the
+  // pending set still has it when the tool registers.
+  const removed = [...previous].filter((name) => !activeSet.has(name) && records.has(name));
+  const added = [...activeSet].filter((name) => !previous.has(name));
+  if (removed.length === 0 && added.length === 0) return;
+  const toolsAdded = added.flatMap((name) => {
+    const record = records.get(name);
+    return record === undefined ? [] : [toolDeclaration(record)];
+  });
+  const message = {
+    role: "system" as const,
+    content: "",
+    timestamp: Date.now(),
+    ...(toolsAdded.length > 0 ? { toolsAdded } : {}),
+    ...(removed.length > 0 ? { toolsRemoved: removed.map((name) => ({ name })) } : {}),
+  };
+  manager.appendMessage(message);
+  session.refreshContext();
 }
 
 function activeEditableTreeTargetParentId(

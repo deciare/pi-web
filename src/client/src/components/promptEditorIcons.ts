@@ -66,6 +66,18 @@ export function renderStopIcon(): TemplateResult {
 }
 
 /**
+ * A wrench for the session tools control. `incomplete` renders the outline when a
+ * default-enabled tool is off or a declared tool is unloaded; otherwise it is filled.
+ */
+export function renderToolsIcon(incomplete: boolean): TemplateResult {
+  return svg`
+    <svg class=${incomplete ? "prompt-action-icon" : "prompt-action-icon prompt-action-icon-filled"} viewBox="0 0 24 24" aria-hidden="true" focusable="false">
+      <path d="M14.7 6.3a1 1 0 0 0 0 1.4l1.6 1.6a1 1 0 0 0 1.4 0l3.77-3.77a6 6 0 0 1-7.94 7.94l-6.91 6.91a2.12 2.12 0 0 1-3-3l6.91-6.91a6 6 0 0 1 7.94-7.94l-3.76 3.76z"></path>
+    </svg>
+  `;
+}
+
+/**
  * A gauge whose bar count comes from the available thinking levels (the non-"off"
  * levels) and whose fill reflects the current level's rank. Bars are laid out to
  * fill the 24x24 box regardless of count, so it adapts if pi changes the set.

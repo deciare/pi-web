@@ -25,6 +25,8 @@ export default {
   status: message("Session status", "Model and thinking controls group name"),
   selectModel: message("Select model", "Model selector tooltip"),
   thinking: message<{ level: string }>("Thinking level: {level}", "Thinking selector accessible name and tooltip; level is a runtime identifier"),
+  tools: message<{ active: number; total: number }>("Tools: {active} of {total} active", "Tools dialog button tooltip and accessible name"),
+  toolsUnavailable: message("Tools", "Tools dialog button tooltip and accessible name while the tool summary is unavailable"),
   context: message("Pending plugin context", "Staged plugin context group name"),
   remove: message<{ name: string }>("Remove {name}", "Remove a named context chip or attachment; name is unmodified user/plugin content"),
   attachments: message("Pending attachments", "Staged attachments group name"),

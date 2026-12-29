@@ -274,7 +274,7 @@ export class SessionController {
     // that is still sending; the per-session entry is cleared by send()'s
     // finally block when the request settles.
     this.sessionConnectionOpen = false;
-    this.setState({ selectedSession: undefined, conversationSync: undefined, conversationRefreshedAt: undefined, messages: [], messagePageStart: 0, messagePageEnd: 0, messagePageTotal: 0, isLoadingEarlierMessages: false, status: undefined, activity: undefined, pendingDialogs: [], closedDialogs: [], availableThinkingLevels: [], treeDialog: undefined });
+    this.setState({ selectedSession: undefined, conversationSync: undefined, conversationRefreshedAt: undefined, messages: [], messagePageStart: 0, messagePageEnd: 0, messagePageTotal: 0, isLoadingEarlierMessages: false, status: undefined, activity: undefined, pendingDialogs: [], closedDialogs: [], availableThinkingLevels: [], treeDialog: undefined, toolsDialog: undefined });
   }
 
   deselectSession(options?: { forgetRememberedSelection?: boolean | undefined; updateUrl?: boolean | undefined }) {
@@ -421,6 +421,7 @@ export class SessionController {
       ...cached,
       isLoadingEarlierMessages: false,
       ...(options?.preserveTreeDialog === true ? {} : { treeDialog: undefined }),
+      toolsDialog: undefined,
       status: session.archived === true ? undefined : this.getState().sessionStatuses[session.id],
       activity: session.archived === true ? undefined : this.getState().sessionActivities[session.id],
       pendingDialogs: session.archived === true ? [] : (this.getState().sessionStatuses[session.id]?.pendingDialogs ?? []),
@@ -1430,6 +1431,55 @@ export class SessionController {
     }
   }
 
+  /** Open the session tools dialog with the session's current tool list. */
+  async openToolsDialog(): Promise<void> {
+    const session = this.getState().selectedSession;
+    if (session === undefined || session.archived === true || isClientPendingStartSessionInfo(session)) return;
+    const machineId = selectedMachineId(this.getState());
+    const errorOwner = this.captureSessionErrorOwner(session);
+    try {
+      const response = await this.api.sessionTools(session, machineId);
+      if (this.getState().selectedSession?.id !== session.id) return;
+      this.setState({ toolsDialog: { origin: { machineId, sessionId: session.id, cwd: session.cwd }, tools: response.tools, pending: false } });
+    } catch (error) {
+      this.reportSessionError(session, machineId, error, errorOwner);
+    }
+  }
+
+  closeToolsDialog(): void {
+    this.setState({ toolsDialog: undefined });
+  }
+
+  /** Apply one switch in the session tools dialog: send the resulting active set and assertions. */
+  async toggleSessionTool(name: string, checked: boolean): Promise<void> {
+    const state = this.getState();
+    const session = state.selectedSession;
+    const dialog = state.toolsDialog;
+    if (session === undefined || session.archived === true || dialog === undefined || dialog.origin.sessionId !== session.id) return;
+    if (dialog.pending) return;
+    const machineId = selectedMachineId(state);
+    const updated = dialog.tools.map((tool) => {
+      if (tool.name !== name) return tool;
+      return tool.available ? { ...tool, active: checked } : { ...tool, wanted: checked };
+    });
+    const nextActive = updated.filter((tool) => tool.available && tool.active).map((tool) => tool.name);
+    const nextWanted = updated.filter((tool) => !tool.available && tool.wanted).map((tool) => tool.name);
+    this.setState({ toolsDialog: { origin: dialog.origin, tools: dialog.tools, pending: true } });
+    try {
+      const response = await this.api.setSessionTools(session, { active: nextActive, wanted: nextWanted }, machineId);
+      const current = this.getState().toolsDialog;
+      if (current === undefined || current.origin.sessionId !== session.id) return;
+      this.setState({ toolsDialog: { ...current, tools: response.tools, pending: false } });
+    } catch (error) {
+      const current = this.getState().toolsDialog;
+      if (current !== undefined && current.origin.sessionId === session.id) {
+        this.setState({ toolsDialog: { ...current, pending: false, error: error instanceof Error ? error.message : String(error) } });
+      } else {
+        this.reportSessionError(session, machineId, error, this.captureSessionErrorOwner(session));
+      }
+    }
+  }
+
   async mutateQueuedMessage(action: "remove" | "edit" | "toggle", index: number, expectedQueue: QueuedSessionMessage[]): Promise<void> {
     const state = this.getState();
     const session = state.selectedSession;
@@ -2323,6 +2373,10 @@ export class SessionController {
     if (result.type === "moveSession") {
       const session = this.getState().selectedSession;
       if (session !== undefined && session.archived !== true) this.onMoveSession?.(session);
+      return;
+    }
+    if (result.type === "tools") {
+      await this.openToolsDialog();
       return;
     }
     const message = result.message;

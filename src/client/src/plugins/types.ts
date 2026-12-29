@@ -271,6 +271,7 @@ export interface PluginRuntimeContext {
   openThemePicker: () => void;
   openModelPicker: () => void | Promise<void>;
   openThinkingLevelPicker: () => void | Promise<void>;
+  openToolsPicker: () => void | Promise<void>;
   selectMainView: (view: AppState["mainView"]) => void;
   selectWorkspaceTool: (tool: QualifiedContributionId) => void;
   openTerminal: (options?: { terminalId?: string | undefined }) => void;

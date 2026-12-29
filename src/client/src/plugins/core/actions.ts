@@ -161,6 +161,14 @@ export function createCoreActions(): PluginAction[] {
       run: (context) => context.openThinkingLevelPicker(),
     },
     {
+      id: "tools.select",
+      get title() { return m.t("tools_select_title"); },
+      get description() { return m.t("tools_select_description"); },
+      get group() { return m.t("groupSession"); },
+      enabled: hasSelectableSession,
+      run: (context) => context.openToolsPicker(),
+    },
+    {
       id: "session.archive",
       get title() { return m.t("session_archive_title"); },
       get description() { return m.t("session_archive_description"); },
