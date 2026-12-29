@@ -372,12 +372,22 @@ async function createSessionDaemonRuntime() {
       agentDir: activeAgentProfile.dir,
       env: daemonEnvironment,
     });
+    // Filled in after route registration; the service may name or create a
+    // session before then only during construction, when no client is connected.
+    const navigationTreeInvalidation = { current: (): void => undefined };
     const sessions = new PiSessionService(eventHub, sessionServiceDependencies({
       modelRuntime: auth.runtime,
       sessionEvents,
       agentDir: activeAgentProfile.dir,
       archiveStore,
       sessionPins: pins,
+      onSessionCatalogChanged: () => { navigationTreeInvalidation.current(); },
+      onSessionBecameDurable: () => {
+        // The file now exists, so the catalog can list it: every browser
+        // refetches, and one holding the new row's placement writes it.
+        navigationTreeInvalidation.current();
+        eventHub.publishRealtime({ type: "navigation.changed" });
+      },
       onSessionsRemoved: async (sessionIds) => {
         await Promise.all([folders.removeSessions(sessionIds), pins.removeSessions(sessionIds)]);
         eventHub.publishRealtime({ type: "navigation.changed" });
@@ -507,7 +517,7 @@ async function createSessionDaemonRuntime() {
       await stateOwnership.release();
     };
     projectLifecycle.scheduleCleanup(); // One delayed pass for existing persisted unread, if any.
-    return { eventHub, machineStatus, statusAttribution, workspaceChanges, projectLifecycle, auth, sessions, pins, folders, archiveStore, sessionManager, serverNotices, unreadStore, activeAgentProfile, runtimeComponent, catalogRefresher, serverPlugins, projects, workspaceProviders, pluginBackends, workspaceProviderRuntime, workspaceRemovals, shutdown };
+    return { eventHub, machineStatus, statusAttribution, workspaceChanges, projectLifecycle, auth, sessions, pins, folders, archiveStore, sessionManager, serverNotices, unreadStore, activeAgentProfile, runtimeComponent, catalogRefresher, serverPlugins, projects, workspaceProviders, pluginBackends, workspaceProviderRuntime, workspaceRemovals, navigationTreeInvalidation, shutdown };
   } catch (error) {
     await projectLifecycleForFailedConstruction?.closeAll();
     try {
@@ -524,17 +534,19 @@ async function createSessionDaemonRuntime() {
   }
 }
 
-function registerSessionDaemonRoutes({ eventHub, machineStatus, statusAttribution, workspaceChanges, projectLifecycle, auth, sessions, pins, folders, archiveStore, sessionManager, serverNotices, runtimeComponent, projects, workspaceProviders, pluginBackends, workspaceProviderRuntime, workspaceRemovals, serverPlugins }: SessionDaemonRuntime): void {
+function registerSessionDaemonRoutes({ eventHub, machineStatus, statusAttribution, workspaceChanges, projectLifecycle, auth, sessions, pins, folders, archiveStore, sessionManager, serverNotices, runtimeComponent, projects, workspaceProviders, pluginBackends, workspaceProviderRuntime, workspaceRemovals, navigationTreeInvalidation, serverPlugins }: SessionDaemonRuntime): void {
   registerProjectMutationRoutes(app, projectLifecycle, piWebConfigEnforcedSettings(daemonEnvironment)[DEFAULT_WORKTREE_FOLDER_SETTING]);
-  registerNavigationTreeRoutes(app, {
+  const navigationTreeRoutes = registerNavigationTreeRoutes(app, {
     folders,
     pins,
     sessions: sessionManager,
     archives: archiveStore,
+    activeSessionIds: () => sessions.activeSessionIds(),
     attribution: statusAttribution,
     logger: app.log,
     onChanged: () => { eventHub.publishRealtime({ type: "navigation.changed" }); },
   });
+  navigationTreeInvalidation.current = navigationTreeRoutes.invalidate;
   registerPluginCatalogRoutes(app, { projects, workspaces: workspaceProviders, sessions, pins });
   registerPluginSessionLifecycleRoutes(app, {
     projects, workspaces: workspaceProviders, sessions, pins,

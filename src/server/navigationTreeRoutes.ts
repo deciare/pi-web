@@ -52,6 +52,13 @@ export interface NavigationTreeDependencies {
     attribute(cwds: Iterable<string>): Promise<ReadonlyMap<string, { projectId: string; workspaceId: string }>>;
   };
   logger: { warn(details: Record<string, unknown>, message: string): void };
+  /**
+   * Session ids the daemon is hosting right now. A session has no file until
+   * its first message, so the catalog cannot list it yet; its placement must
+   * still survive pruning, or a row started inside a folder would be dropped
+   * before it ever becomes durable.
+   */
+  activeSessionIds?: () => Iterable<string>;
   /** Published after any committed structural change, so other browsers refetch. */
   onChanged?: () => void;
   /** Reuse of one catalog read for a burst of loads; structural writes clear it. */
@@ -107,11 +114,16 @@ function scopeFor(attribution: { projectId: string; workspaceId: string } | unde
   return attribution === undefined ? {} : { projectId: attribution.projectId, workspaceId: attribution.workspaceId };
 }
 
+export interface NavigationTreeRouteHandle {
+  /** Drop the short-lived snapshot cache after a session catalog change (name, creation). */
+  invalidate: () => void;
+}
+
 export function registerNavigationTreeRoutes(
   app: FastifyInstance,
   dependencies: NavigationTreeDependencies,
   prefix = "",
-): void {
+): NavigationTreeRouteHandle {
   const now = dependencies.now ?? (() => Date.now());
   const cacheTtlMs = dependencies.cacheTtlMs ?? 2_000;
   let cached: { expiresAt: number; snapshot: Promise<NavigationTreeSnapshot> } | undefined;
@@ -137,8 +149,10 @@ export function registerNavigationTreeRoutes(
     ]);
     const attributions = await dependencies.attribution.attribute([...sessions, ...archives].map((entry) => entry.cwd));
     const catalog = buildNavigationTreeSessions(sessions, archives, attributions);
-    const pruned = await dependencies.folders.prune(new Set(catalog.map((session) => session.id)));
-    if (pruned.revision !== folders.revision) dependencies.logger.warn({ sessionCount: catalog.length }, "pruned session folder placements with no resolvable session");
+    const resolvable = new Set(catalog.map((session) => session.id));
+    for (const sessionId of dependencies.activeSessionIds?.() ?? []) resolvable.add(sessionId);
+    const pruned = await dependencies.folders.prune(resolvable);
+    if (pruned.revision !== folders.revision) dependencies.logger.warn({ sessionCount: resolvable.size }, "pruned session folder placements with no resolvable session");
     return { ...pruned, sessionIds: [...pins], sessions: catalog };
   };
 
@@ -199,6 +213,8 @@ export function registerNavigationTreeRoutes(
       return folderWriteError(reply, error);
     }
   });
+
+  return { invalidate };
 }
 
 function invalidTree(reply: FastifyReply, error: unknown): FastifyReply {

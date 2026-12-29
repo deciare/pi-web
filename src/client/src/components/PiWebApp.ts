@@ -101,7 +101,9 @@ import "./WorkspaceList";
 import { sessionLabel } from "../sessionLabels";
 import { unarchivedDescendantCounts } from "../sessionDescendants";
 import { sessionNavigationMessages } from "./SessionList";
-import { sessionNavigationCandidates, unreadSessionCount } from "../sessionNavigationHelpers";
+import { mergeTransientNavigation, sessionNavigationCandidates, unreadSessionCount } from "../sessionNavigationHelpers";
+import { isTransientNewSessionInfo } from "../sessionPersistence";
+import { loadCachedNewSessions } from "../cachedNewSessions";
 import { navigationTreeApi } from "../api/navigationTree";
 import type { FolderOperation, NavigationTreeSession, NavigationTreeSnapshot } from "../../../shared/navigationTree";
 import { buildMoveSessionTargets, type MoveSessionTarget } from "../moveSessionTargets";
@@ -200,6 +202,20 @@ interface SessionCleanupDialogState {
   error?: string | (() => string) | undefined;
 }
 
+/**
+ * Browser-only state for a row the daemon cannot list yet. The session object
+ * is the pending row until it resolves, then the cached-new row; `folderIds`
+ * is its memory-only placement. `projectId`/`workspaceId` are captured at
+ * creation so the row keeps its project scope while another workspace is
+ * selected (the "All sessions" view).
+ */
+interface TransientSessionEntry {
+  session: SessionInfo;
+  projectId?: string;
+  workspaceId?: string;
+  folderIds: readonly string[];
+}
+
 @customElement("pi-web-app")
 export class PiWebApp extends LitElement {
   constructor() {
@@ -266,6 +282,17 @@ export class PiWebApp extends LitElement {
   /** Daemon-owned folder tree and flat session catalog, for the navigation panel. */
   @state() private navigationTree: NavigationTreeSnapshot | undefined;
   @state() private navigationTreeLoading = false;
+  /**
+   * Sessions with no persisted transcript: a pending creation or a resolved
+   * new session, keyed by its current id. The daemon catalog cannot list them
+   * (it reads files), so they are merged into the tree here. Their placement,
+   * and any name chosen for them, stays memory-only until the first message
+   * makes the transcript durable; then the placement is written to the daemon
+   * and the entry is dropped.
+   */
+  @state() private transientSessions: Record<string, TransientSessionEntry> = {};
+  /** Placement writes in flight, so a tree reload cannot start a duplicate. */
+  private readonly persistingTransientIds = new Set<string>();
   private navigationTreeSeq = 0;
   private navigationOrderConnected = false;
   private readonly navigationOrder = new NavigationOrderController(navigationOrderPort, {
@@ -311,6 +338,8 @@ export class PiWebApp extends LitElement {
       automaticSessionCandidates: (sessions) => this.navigationPanel?.automaticSessionCandidates(sessions)
         ?? sessionNavigationCandidates(sessions, { collapsed: this.navigationSections.isCollapsed("sessions") }),
       onMoveSession: (session: SessionInfo) => { this.openMoveSessionDialog(session); },
+      onTransientSessionReplaced: (previousId, session) => { this.moveTransientSession(previousId, session); },
+      onTransientSessionRemoved: (sessionId) => { this.removeTransientSession(sessionId); },
       navigateToSession: (session, options) => this.navigateToSessionFromController(session, options),
       captureNavigation: () => navigationSelectionFromState(this.state),
       beginNavigationOperation: (scope) => this.beginNavigationOperation(scope),
@@ -901,6 +930,7 @@ export class PiWebApp extends LitElement {
     this.handleWorkspaceChange(previous, this.state);
     this.handleMachineChange(previous, this.state);
     if (machineActivitySubscriptionInputsChanged(previous, this.state)) this.syncMachineActivitySubscriptions();
+    this.syncTransientSessions(previous, this.state);
     this.notifications.syncEnvironment(previous, this.state);
     if (this.navigationOrderConnected && (
       selectedMachineId(previous) !== selectedMachineId(this.state)
@@ -1919,10 +1949,14 @@ export class PiWebApp extends LitElement {
    */
   private async navigateToSessionFromController(session: SessionInfo | undefined, options: NavigationDestinationOptions = {}): Promise<boolean> {
     const current = machineNavigationSnapshotFromState(this.state, this.currentContributionQueryForState());
-    const known = session === undefined ? undefined : this.navigationTree?.sessions.find((candidate) => candidate.id === session.id);
-    // A session the catalog has not seen yet (a just-created one) keeps the
-    // current workspace, exactly as the pre-tree navigator did. A catalog row
-    // without a project is deliberately unscoped instead.
+    // The merged input includes browser-only transient rows, which carry the
+    // project/workspace they were created under. Looking only at the daemon
+    // catalog would fall back to the *currently selected* workspace for a new
+    // session selected from another workspace, opening the wrong workspace
+    // with a session id it does not contain ("Session not found").
+    const known = session === undefined ? undefined : this.navigationTreeInput().sessions.find((candidate) => candidate.id === session.id);
+    // A session nothing knows yet keeps the current workspace, exactly as the
+    // pre-tree navigator did. A row without a project is deliberately unscoped.
     const fallback = this.state.selectedWorkspace;
     const projectId = known !== undefined ? known.projectId : fallback?.projectId;
     const workspaceId = known !== undefined ? known.workspaceId : fallback?.id;
@@ -2160,6 +2194,7 @@ export class PiWebApp extends LitElement {
     const gatewayPluginsLoading = this.gatewayPluginLoadPromise !== undefined && !this.gatewayPluginLoadAttemptComplete;
     if ((!this.routeRestoreInProgress || next.selectedWorkspace !== undefined) && !gatewayPluginsLoading) this.reconcileWorkspacePanelSelection();
     if (!this.routeRestoreInProgress) this.rememberCurrentMachineNavigation();
+    if (this.navigationTree !== undefined) this.adoptCachedTransientSessions(this.navigationTree);
     if (next.selectedWorkspace === undefined) return;
     void this.refreshWorkspaceDeletionRuns();
     this.refreshSelectedWorkspaceTool(this.state.workspaceTool);
@@ -2256,6 +2291,7 @@ export class PiWebApp extends LitElement {
         if (idleSessionId !== undefined) this.invalidateFilesForSessionActivity(machineId, idleSessionId);
       }
       // New and renamed sessions change the tree's structure, not its liveness.
+      if (event.type === "session.name") this.applyTransientSessionName(event.sessionId, event.name);
       if (event.type === "session.created" || event.type === "session.name") void this.loadNavigationTree();
       this.sessions.applyGlobalEvent(event);
     }
@@ -2284,6 +2320,8 @@ export class PiWebApp extends LitElement {
     const pendingMachineId = this.pendingRemoteRouteRestore?.machineId ?? "local";
     if (pendingMachineId !== (next.selectedMachine?.id ?? "local")) this.clearPendingRemoteRouteRestore();
     this.sessions.clearActiveSession();
+    this.transientSessions = {};
+    this.persistingTransientIds.clear();
     this.forgetNavigationTree();
     void this.loadNavigationTree();
     this.realtime.close();
@@ -2609,7 +2647,7 @@ export class PiWebApp extends LitElement {
     deleteWorkspace: (workspace: Workspace) => { void this.deleteWorkspace(workspace); },
     viewWorkspaceRemovalOutput: (workspace: Workspace) => { void this.viewWorkspaceRemovalOutput(workspace); },
     archivedCollapsed: () => { void this.sessions.clearSelectionAfterArchivedCollapse(); },
-    startSession: () => { this.startSessionFromNavigation(); },
+    startSession: (folderId?: string | null) => { this.startSessionFromNavigation(folderId); },
     selectSession: (session: SessionInfo) => this.selectNavigationItem("sessions", "chat", () => this.selectSessionFromNavigation(session)),
     renameSession: (session: SessionInfo) => { this.sessionRenameTarget = { session, machineId: selectedMachineId(this.state) }; },
     markSessionRead: (session: SessionInfo) => { this.markSessionsRead([session]); },
@@ -2732,9 +2770,76 @@ export class PiWebApp extends LitElement {
   }
 
   private async setNavigationPlacement(sessionId: string, folderIds: readonly string[]): Promise<void> {
-    const machineId = selectedMachineId(this.state);
-    await this.writeNavigationTree(() => navigationTreeApi.setPlacement(sessionId, folderIds, machineId));
+    const entry = this.transientSessions[sessionId];
+    if (entry !== undefined) {
+      const updated = { ...entry, folderIds: [...folderIds] };
+      this.transientSessions = { ...this.transientSessions, [sessionId]: updated };
+      // A resolved new session is hosted, which is all the folder store needs;
+      // only the temporary creation id has nowhere to go yet.
+      if (!isCreatingSessionId(sessionId)) this.persistTransientEntry(sessionId, updated);
+      return;
+    }
+    if (this.isTransientSessionRow(sessionId)) {
+      const session = this.state.sessions.find((candidate) => candidate.id === sessionId)
+        ?? this.navigationTreeInput().sessions.find((candidate) => candidate.id === sessionId);
+      if (session !== undefined) {
+        const scope = this.transientScopeForCwd(session.cwd);
+        this.transientSessions = {
+          ...this.transientSessions,
+          [sessionId]: {
+            session,
+            ...(scope.projectId === undefined ? {} : { projectId: scope.projectId }),
+            ...(scope.workspaceId === undefined ? {} : { workspaceId: scope.workspaceId }),
+            folderIds: [...folderIds],
+          },
+        };
+        return;
+      }
+    }
+    await this.writeNavigationPlacement(sessionId, folderIds);
+  }
+
+  /** Write a placement the daemon's folder store may keep (the row is durable). */
+  private async writeNavigationPlacement(sessionId: string, folderIds: readonly string[]): Promise<void> {
+    await this.writeNavigationTree(() => navigationTreeApi.setPlacement(sessionId, folderIds, this.machineIdForNavigation()));
     await this.loadNavigationTree();
+  }
+
+  private machineIdForNavigation(): string {
+    return selectedMachineId(this.state);
+  }
+
+  private isTransientSessionRow(sessionId: string): boolean {
+    if (this.transientSessions[sessionId] !== undefined) return true;
+    const session = this.state.sessions.find((candidate) => candidate.id === sessionId);
+    if (session === undefined) return false;
+    const status = this.state.sessionStatuses[sessionId] ?? (this.state.selectedSession?.id === sessionId ? this.state.status : undefined);
+    return isTransientNewSessionInfo(session, status);
+  }
+
+  /**
+   * A transient placement becomes a real one exactly when the session does,
+   * on its first message. The session is still absent from the daemon catalog
+   * at that moment, so the placement write goes first and the tree reload
+   * picks up both the new catalog row and the placement. A row from another
+   * workspace cannot be checked here; it is handled when a tree load lists it.
+   */
+  private syncTransientSessions(previous: AppState, next: AppState): void {
+    if (Object.keys(this.transientSessions).length === 0) return;
+    const sessionsChanged = previous.sessions !== next.sessions;
+    const statusesChanged = previous.sessionStatuses !== next.sessionStatuses;
+    const selectionChanged = previous.selectedSession !== next.selectedSession;
+    if (!sessionsChanged && !statusesChanged && !selectionChanged) return;
+    for (const [sessionId, entry] of Object.entries(this.transientSessions)) {
+      const session = next.sessions.find((candidate) => candidate.id === sessionId);
+      // The browser list is workspace-scoped: a row absent here may simply be
+      // in another workspace. Its ownership is retained until a tree load lists
+      // it as durable, or the browser tab ends.
+      if (session === undefined) continue;
+      const status = next.sessionStatuses[sessionId] ?? (next.selectedSession?.id === sessionId ? next.status : undefined);
+      if (isTransientNewSessionInfo(session, status)) continue;
+      this.persistTransientEntry(sessionId, entry);
+    }
   }
 
   /**
@@ -2743,8 +2848,14 @@ export class PiWebApp extends LitElement {
    * staying blank behind a network read.
    */
   private fallbackNavigationTree: { inputs: readonly unknown[]; tree: NavigationTreeSnapshot } | undefined;
+  private mergedNavigationTreeCache: { inputs: readonly unknown[]; tree: NavigationTreeSnapshot } | undefined;
 
   private navigationTreeInput(): NavigationTreeSnapshot {
+    const base = this.baseNavigationTree();
+    return this.withTransientSessions(base);
+  }
+
+  private baseNavigationTree(): NavigationTreeSnapshot {
     if (this.navigationTree !== undefined) return this.navigationTree;
     const inputs = [this.state.sessions, this.state.selectedProject?.id, this.state.selectedWorkspace?.id];
     const cached = this.fallbackNavigationTree;
@@ -2764,6 +2875,162 @@ export class PiWebApp extends LitElement {
     return tree;
   }
 
+  /**
+   * The daemon catalog lists session files, so a session created but not yet
+   * given its first message is invisible to it. Merge the rows this browser
+   * holds (the workspace list is the browser's authority for them) and their
+   * memory-only folder placements into the catalog the tree renders. Once a
+   * row becomes durable the daemon lists it, and the merge simply stops
+   * adding it.
+   */
+  private withTransientSessions(base: NavigationTreeSnapshot): NavigationTreeSnapshot {
+    const transientSessions = this.transientSessions;
+    const inputs = [base, this.state.sessions, this.state.selectedSession, this.state.selectedProject?.id, this.state.selectedWorkspace?.id, transientSessions];
+    const cached = this.mergedNavigationTreeCache;
+    if (cached?.inputs.every((value, index) => value === inputs[index]) === true) return cached.tree;
+    // The catalog is a periodic snapshot; the open session's live message count
+    // arrives through status updates. Overlay it on the matching rows so the
+    // list keeps counting while a reply streams instead of waiting for a
+    // structural refresh. Ordering still uses the catalog's `modified`.
+    const liveSessions = new Map(this.state.sessions.map((session) => [session.id, session]));
+    const selected = this.state.selectedSession;
+    const sessions = base.sessions.map((session) => {
+      const live = liveSessions.get(session.id) ?? (selected?.id === session.id ? selected : undefined);
+      if (live === undefined || live.messageCount === session.messageCount) return session;
+      return { ...session, messageCount: live.messageCount };
+    });
+    const layeredBase = sessions.every((session, index) => session === base.sessions[index]) ? base : { ...base, sessions };
+    const known = new Set(layeredBase.sessions.map((session) => session.id));
+    const extra = new Map<string, NavigationTreeSession>();
+    for (const entry of Object.values(transientSessions)) {
+      if (known.has(entry.session.id)) continue;
+      extra.set(entry.session.id, this.scopeTransientSession(entry));
+    }
+    const projectId = this.state.selectedProject?.id;
+    const workspaceId = this.state.selectedWorkspace?.id;
+    const workspacePath = this.state.selectedWorkspace?.path;
+    for (const session of this.state.sessions) {
+      if (known.has(session.id) || extra.has(session.id)) continue;
+      // Only a row whose cwd belongs to the selected workspace may claim its
+      // scope; anything else renders under (no project) instead of misnaming
+      // the workspace it was never in.
+      extra.set(session.id, projectId !== undefined && workspaceId !== undefined && workspacePath === session.cwd
+        ? { ...session, projectId, workspaceId }
+        : { ...session });
+    }
+    const placements: Record<string, string[]> = {};
+    for (const entry of Object.values(transientSessions)) {
+      if (entry.folderIds.length > 0) placements[entry.session.id] = [...entry.folderIds];
+    }
+    const tree = mergeTransientNavigation({ base: layeredBase, sessions: [...extra.values()], placements });
+    this.mergedNavigationTreeCache = { inputs, tree };
+    return tree;
+  }
+
+  private scopeTransientSession(entry: TransientSessionEntry): NavigationTreeSession {
+    const { projectId, workspaceId } = entry;
+    return projectId !== undefined && workspaceId !== undefined
+      ? { ...entry.session, projectId, workspaceId }
+      : { ...entry.session };
+  }
+
+  /** Attribute a session cwd to the selected project, a loaded workspace, or a catalog row from that cwd. */
+  private transientScopeForCwd(cwd: string): { projectId?: string; workspaceId?: string } {
+    const selected = this.state.selectedWorkspace;
+    if (selected?.path === cwd && this.state.selectedProject !== undefined) {
+      return { projectId: this.state.selectedProject.id, workspaceId: selected.id };
+    }
+    const workspace = this.state.workspaces.find((candidate) => candidate.path === cwd);
+    if (workspace !== undefined) return { projectId: workspace.projectId, workspaceId: workspace.id };
+    const row = this.navigationTree?.sessions.find((session) => session.cwd === cwd && session.projectId !== undefined && session.workspaceId !== undefined);
+    const projectId = row?.projectId;
+    const workspaceId = row?.workspaceId;
+    return projectId !== undefined && workspaceId !== undefined ? { projectId, workspaceId } : {};
+  }
+
+  /**
+   * A browser-cached new session survives a reload in localStorage but is not
+   * in the daemon catalog. Adopt those whose cwd can be attributed, so they
+   * stay in the tree (including "All sessions") until their first message.
+   */
+  private adoptCachedTransientSessions(tree: NavigationTreeSnapshot): void {
+    const machineId = selectedMachineId(this.state);
+    const known = new Set(tree.sessions.map((session) => session.id));
+    const candidates = loadCachedNewSessions().filter((cached) => cached.machineId === machineId
+      && !known.has(cached.id)
+      && this.transientSessions[cached.id] === undefined);
+    if (candidates.length === 0) return;
+    const next = { ...this.transientSessions };
+    for (const cached of candidates) {
+      const scope = this.transientScopeForCwd(cached.cwd);
+      if (scope.projectId === undefined || scope.workspaceId === undefined) continue;
+      next[cached.id] = { session: cached, projectId: scope.projectId, workspaceId: scope.workspaceId, folderIds: [] };
+    }
+    this.transientSessions = next;
+  }
+
+  private moveTransientSession(previousId: string, session: SessionInfo): void {
+    const entry = this.transientSessions[previousId];
+    if (entry === undefined || previousId === session.id) return;
+    const next = { ...this.transientSessions, [session.id]: { ...entry, session } };
+    this.transientSessions = Object.fromEntries(Object.entries(next).filter(([id]) => id !== previousId));
+    // The daemon is hosting this row now, so its placement can be written
+    // before the first message. Waiting for the transcript would lose the
+    // folder whenever the page is reloaded before that message.
+    const moved = this.transientSessions[session.id];
+    if (moved !== undefined && moved.folderIds.length > 0) this.persistTransientEntry(session.id, moved);
+  }
+
+  private removeTransientSession(sessionId: string, expected?: TransientSessionEntry): void {
+    const entry = this.transientSessions[sessionId];
+    if (entry === undefined || (expected !== undefined && entry !== expected)) return;
+    this.transientSessions = Object.fromEntries(Object.entries(this.transientSessions).filter(([id]) => id !== sessionId));
+  }
+
+  private applyTransientSessionName(sessionId: string, name: string | undefined): void {
+    const entry = this.transientSessions[sessionId];
+    if (entry === undefined) return;
+    const session = { ...entry.session };
+    if (name === undefined || name === "") delete session.name;
+    else session.name = name;
+    this.transientSessions = { ...this.transientSessions, [sessionId]: { ...entry, session } };
+  }
+
+  /** Persist a transient's placement once it is durable, then drop the memory entry. */
+  private persistTransientEntry(sessionId: string, entry: TransientSessionEntry): void {
+    if (this.persistingTransientIds.has(sessionId)) return;
+    if (entry.folderIds.length === 0) {
+      this.removeTransientSession(sessionId, entry);
+      return;
+    }
+    const placement = [...entry.folderIds];
+    this.persistingTransientIds.add(sessionId);
+    void this.writeNavigationPlacement(sessionId, placement)
+      .then(() => {
+        this.persistingTransientIds.delete(sessionId);
+        // The route prunes placements for sessions it cannot resolve, and an
+        // older daemon does not host this row yet. Drop the memory copy only
+        // when the reloaded catalog actually holds the placement; otherwise a
+        // later tree load retries it instead of losing the folder silently.
+        if (this.navigationTree?.placements[sessionId]?.join("\u0000") === placement.join("\u0000")) {
+          this.removeTransientSession(sessionId, entry);
+        }
+      })
+      .catch((error: unknown) => {
+        // Keep the memory copy on failure; a later state change retries it.
+        this.persistingTransientIds.delete(sessionId);
+        this.browserErrors.reportLocalized(machineBrowserErrorScope(selectedMachineId(this.state)), () => appFeedback.t("navigationTreeFailed", { detail: errorMessage(error) }));
+      });
+  }
+
+  private pruneTransientSessions(tree: NavigationTreeSnapshot): void {
+    if (Object.keys(this.transientSessions).length === 0) return;
+    const listed = new Set(tree.sessions.map((session) => session.id));
+    for (const [sessionId, entry] of Object.entries(this.transientSessions)) {
+      if (listed.has(sessionId)) this.persistTransientEntry(sessionId, entry);
+    }
+  }
+
   /** One guarded reader: a machine change or a newer refresh retires an older response. */
   private async loadNavigationTree(): Promise<void> {
     const machineId = selectedMachineId(this.state);
@@ -2773,6 +3040,8 @@ export class PiWebApp extends LitElement {
       const tree = await navigationTreeApi.load(machineId);
       if (seq !== this.navigationTreeSeq || selectedMachineId(this.state) !== machineId) return;
       this.navigationTree = tree;
+      this.pruneTransientSessions(tree);
+      this.adoptCachedTransientSessions(tree);
     } catch (error) {
       if (seq !== this.navigationTreeSeq || selectedMachineId(this.state) !== machineId) return;
       // An older remote daemon answers 404. Keep the flat selected-workspace
@@ -2792,11 +3061,11 @@ export class PiWebApp extends LitElement {
 
   private async findNavigationTreeSession(sessionId: string): Promise<NavigationTreeSession | undefined> {
     if (this.navigationTree === undefined) await this.loadNavigationTree();
-    return this.navigationTree?.sessions.find((session) => session.id === sessionId && session.archived !== true);
+    return this.navigationTreeInput().sessions.find((session) => session.id === sessionId && session.archived !== true);
   }
 
   private navigationTreeSessionsFor(scope: { projectId?: string | undefined; workspaceId?: string | undefined }): NavigationTreeSession[] {
-    return (this.navigationTree?.sessions ?? [])
+    return this.navigationTreeInput().sessions
       .filter((session) => session.archived !== true && session.projectId === scope.projectId
         && (scope.workspaceId === undefined || session.workspaceId === scope.workspaceId))
       .sort((left, right) => Date.parse(right.modified) - Date.parse(left.modified));
@@ -2940,15 +3209,15 @@ export class PiWebApp extends LitElement {
     }
   }
 
-  private startSessionFromNavigation(): void {
+  private startSessionFromNavigation(folderId: string | null = null): void {
     const seq = ++this.navigationSelectionSeq;
     const isCurrentSelection = () => seq === this.navigationSelectionSeq;
 
     this.navigationSections.advanceAfterSelection("sessions");
-    this.startSessionAndOpenChat(isCurrentSelection);
+    this.startSessionAndOpenChat(isCurrentSelection, folderId);
   }
 
-  private startSessionAndOpenChat(shouldComplete: () => boolean = () => true): void {
+  private startSessionAndOpenChat(shouldComplete: () => boolean = () => true, folderId: string | null = null): void {
     // Open Chat before publishing the creation token; completion owns only
     // that token and leaves subsequent surface navigation untouched.
     const navigationSeq = this.navigationSelectionSeq;
@@ -2958,6 +3227,23 @@ export class PiWebApp extends LitElement {
     if (this.effectiveMainView() !== "chat") this.selectMainView("chat", { invalidateNavigationSelection: false });
     const start = this.sessions.beginSessionStart();
     if (start === undefined) return;
+    // The pending row is selected synchronously, before the create request is
+    // awaited: capture it now so its origin scope and folder placement land in
+    // the same render that first shows the row.
+    const pending = this.state.selectedSession;
+    if (pending !== undefined && "clientPendingStart" in pending && pending.clientPendingStart === true) {
+      const projectId = this.state.selectedProject?.id;
+      const workspaceId = this.state.selectedWorkspace?.id;
+      this.transientSessions = {
+        ...this.transientSessions,
+        [pending.id]: {
+          session: pending,
+          ...(projectId === undefined ? {} : { projectId }),
+          ...(workspaceId === undefined ? {} : { workspaceId }),
+          folderIds: folderId === null ? [] : [folderId],
+        },
+      };
+    }
     void start.completion.catch((error: unknown) => {
       if (workspace === undefined) return;
       this.browserErrors.reportLocalized(workspaceBrowserErrorScope(start.machineId, workspace.projectId, workspace.id), () => String(error));

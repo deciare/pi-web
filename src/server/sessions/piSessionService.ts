@@ -1240,6 +1240,18 @@ export interface PiSessionServiceDependencies {
    * fails the archive or delete that already succeeded.
    */
   onSessionsRemoved?: (sessionIds: readonly string[]) => void | Promise<void>;
+  /**
+   * The session catalog this daemon reports can now differ (a session was
+   * created, or its name changed). Lets a snapshot cache drop stale data
+   * without polling.
+   */
+  onSessionCatalogChanged?: () => void;
+  /**
+   * The first message writes a session file, so the catalog can list a row it
+   * previously could not. Published after a session's persisted state flips to
+   * true, so browsers holding that row's placement can commit it.
+   */
+  onSessionBecameDurable?: () => void;
   /** Clock seam for cleanup planning tests. */
   now?: () => Date;
   /** Daemon-lifetime notification state, injected by sessiond in production. */
@@ -1301,6 +1313,8 @@ export class PiSessionService implements SessionRouteService {
   /** Runtime-identity gate held while Pi may await abandoned-branch summarization. */
   private readonly treeNavigations = new WeakSet<PiAgentSession>();
   private readonly publishedSessionNames = new WeakMap<PiAgentSession, { sessionId: string; name: string | undefined }>();
+  /** Persisted state last published, so only the first durable message announces. */
+  private readonly publishedPersistence = new WeakMap<PiAgentSession, boolean>();
   /**
    * Bare live leaf selected without an appended summary entry. Recording that
    * leaf distinguishes the unpersisted move from a later runtime append that
@@ -1396,6 +1410,8 @@ export class PiSessionService implements SessionRouteService {
   private readonly config: Pick<PiWebConfigService, "read"> | undefined;
   private readonly sessionPins: PiSessionServiceDependencies["sessionPins"];
   private readonly onSessionsRemoved: PiSessionServiceDependencies["onSessionsRemoved"];
+  private readonly onSessionCatalogChanged: PiSessionServiceDependencies["onSessionCatalogChanged"];
+  private readonly onSessionBecameDurable: PiSessionServiceDependencies["onSessionBecameDurable"];
   private readonly unreadPublicationRetryInitialMs: number;
   private readonly onUnreadChanged: ((hasNewCompletion: boolean) => void) | undefined;
   private readonly pendingUnreadMutations: SessionUnreadMutation[] = [];
@@ -1411,6 +1427,8 @@ export class PiSessionService implements SessionRouteService {
     this.onSessionArchived = deps.onSessionArchived;
     this.sessionPins = deps.sessionPins;
     this.onSessionsRemoved = deps.onSessionsRemoved;
+    this.onSessionCatalogChanged = deps.onSessionCatalogChanged;
+    this.onSessionBecameDurable = deps.onSessionBecameDurable;
     this.agentDir = deps.agentDir;
     this.sessionManager = deps.sessionManager;
     this.modelRuntime = deps.modelRuntime;
@@ -1528,6 +1546,11 @@ export class PiSessionService implements SessionRouteService {
 
   activeCount(): number {
     return this.active.size;
+  }
+
+  /** Ids the daemon hosts now, including sessions with no file yet. */
+  activeSessionIds(): string[] {
+    return [...new Set(this.active.keys())];
   }
 
   notificationCatalog(): SessionNotificationCatalogSnapshot {
@@ -1965,6 +1988,9 @@ export class PiSessionService implements SessionRouteService {
       ...(parentSession === undefined ? {} : { parentSessionPath: parentSession }),
       ...(agentSubsession === true ? { agentSubsession: true } : {}),
     };
+    // Invalidate before any client can react to the broadcast: the next tree
+    // read must not be served from a snapshot taken before this change.
+    this.onSessionCatalogChanged?.();
     // Broadcast so other clients (and the spawning agent's UI) can add the new
     // session to their list without a manual reload.
     this.events.publishGlobal({ type: "session.created", session: created });
@@ -5503,6 +5529,7 @@ export class PiSessionService implements SessionRouteService {
     this.reconcileRuntimeMessageCount(session);
     this.interventionStates.set(session, sessionInterventionRequired(session.sessionManager.getEntries?.() ?? session.sessionManager.getBranch()));
     this.publishedSessionNames.set(session, { sessionId: session.sessionId, name: session.sessionName });
+    this.publishedPersistence.set(session, sessionFileExists(session.sessionFile));
     this.statistics.initialize(session);
     let publicMetadata = metadataFromActiveSession(session);
     const unsubscribe = session.subscribe((event) => {
@@ -5834,6 +5861,7 @@ export class PiSessionService implements SessionRouteService {
     const event = session.sessionName === undefined
       ? { type: "session.name", sessionId: session.sessionId } as const
       : { type: "session.name", sessionId: session.sessionId, name: session.sessionName } as const;
+    this.onSessionCatalogChanged?.();
     this.events.publish(session.sessionId, event);
     this.events.publishGlobal(event);
   }
@@ -6194,6 +6222,9 @@ export class PiSessionService implements SessionRouteService {
   private publishStatus(session: PiAgentSession): void {
     void this.refreshActivityMarker(session);
     const status = this.statusFromSession(session);
+    const wasPersisted = this.publishedPersistence.get(session);
+    this.publishedPersistence.set(session, status.persisted === true);
+    if (status.persisted === true && wasPersisted === false) this.onSessionBecameDurable?.();
     this.clearStaleActiveActivity(session);
     this.workspaceActivity?.applySessionStatus(session.sessionManager.getCwd(), status);
     this.events.publish(session.sessionId, { type: "status.update", status });

@@ -509,6 +509,70 @@ describe("SessionController pending starts", () => {
     expect(isCachedNewSessionInfo(state.sessions[0])).toBe(true);
   });
 
+  it("renames a pending row after the daemon returns its session id", async () => {
+    const started: SessionInfo = { ...oldSession, id: "started-session", path: "/tmp/started-session.jsonl" };
+    const startRequest = deferred<SessionInfo>();
+    const renames: { id: string; name: string; machineId: string }[] = [];
+    const replaced: { previousId: string; sessionId: string; name: string | undefined }[] = [];
+    let state: AppState = { ...initialAppState(), selectedWorkspace: workspace, sessions: [] };
+    const api: typeof defaultApi = {
+      ...defaultApi,
+      startSession: () => startRequest.promise,
+      setSessionName: (session, name, machineId) => { renames.push({ id: sessionLookupId(session), name, machineId: machineId ?? "local" }); return Promise.resolve({ accepted: true }); },
+    };
+    const controller = new SessionController(
+      () => state,
+      (patch) => { state = { ...state, ...patch }; },
+      () => undefined,
+      undefined,
+      {
+        api,
+        socket: new FakeSocket(),
+        onTransientSessionReplaced: (previousId, session) => { replaced.push({ previousId, sessionId: session.id, name: session.name }); },
+      },
+    );
+
+    const start = controller.startSession();
+    const temporary = state.selectedSession;
+    if (temporary === undefined) throw new Error("Expected a pending row");
+
+    await controller.renameSession(temporary, "  Named early  ", "local");
+    expect(state.selectedSession?.name).toBe("Named early");
+
+    startRequest.resolve(started);
+    await start;
+
+    // The pending name is applied once the daemon answers with an id.
+    expect(renames).toEqual([{ id: "started-session", name: "Named early", machineId: "local" }]);
+    expect(state.selectedSession?.name).toBe("Named early");
+    // Browser-only state (the row's folder placement) follows the temporary
+    // id to the session the daemon created.
+    expect(replaced).toEqual([{ previousId: temporary.id, sessionId: "started-session", name: "Named early" }]);
+  });
+
+  it("tells the shell when a transient row is removed", async () => {
+    const removed: string[] = [];
+    let state: AppState = { ...initialAppState(), selectedWorkspace: workspace, sessions: [] };
+    const controller = new SessionController(
+      () => state,
+      (patch) => { state = { ...state, ...patch }; },
+      () => undefined,
+      undefined,
+      {
+        api: { ...defaultApi, startSession: () => new Promise<SessionInfo>(() => undefined) },
+        socket: new FakeSocket(),
+        onTransientSessionRemoved: (sessionId) => { removed.push(sessionId); },
+      },
+    );
+
+    const start = controller.startSession();
+    const temporaryId = state.selectedSession?.id;
+    if (temporaryId === undefined) throw new Error("Expected a pending row");
+    await controller.deleteCachedNewSession(state.selectedSession);
+    expect(removed).toEqual([temporaryId]);
+    void start;
+  });
+
   it("keeps a failed temporary start selected with a discardable transient row", async () => {
     let state: AppState = { ...initialAppState(), selectedWorkspace: workspace, sessions: [] };
     const api: typeof defaultApi = {
