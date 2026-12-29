@@ -62,3 +62,40 @@ test("the folder tree lays out under the selectors and scrolls internally", asyn
   await page.locator("app-navigation-panel session-folder-tree .session-row").first().click();
   await expect.poll(() => page.evaluate(() => document.body.dataset["selected"])).toBeTruthy();
 });
+
+test("a parent session nests its children and discloses them from its own row", async ({ page }) => {
+  await page.goto("/folder-tree.html");
+  await page.waitForSelector("body[data-ready=true]");
+
+  const tree = page.locator("app-navigation-panel session-folder-tree");
+  const parent = tree.locator('.session-row[data-session-id="parent"]');
+  await expect(parent).toHaveCount(1);
+  await expect(parent.locator(".session-disclosure")).toHaveAttribute("aria-expanded", "true");
+  // The tree reuses the transcript disclosure primitive: the expander is a
+  // border triangle from the base theme, not a glyph of its own.
+  const readExpander = () => parent.locator(".session-disclosure").evaluate((element) => {
+    const style = getComputedStyle(element, "::before");
+    return {
+      content: style.content,
+      inlineStart: style.borderInlineStartWidth,
+      blockStart: style.borderBlockStartWidth,
+    };
+  });
+  const open = await readExpander();
+  expect(open.content).not.toBe("none");
+  expect(open.blockStart).toBe("5px");
+  expect(open.inlineStart).toBe("4px");
+  await expect(tree.locator('.session-row[data-session-id="child-a"]')).toHaveCount(1);
+  await expect(tree.locator('.session-row[data-session-id="child-b"]')).toHaveCount(1);
+  await expect(parent.locator(".session-subsessions")).toContainText("2 subsessions");
+
+  await parent.locator(".session-disclosure").click();
+  await expect(tree.locator('.session-row[data-session-id="child-a"]')).toHaveCount(0);
+  await expect(parent.locator(".session-disclosure")).toHaveAttribute("aria-expanded", "false");
+  const closed = await readExpander();
+  expect(closed.inlineStart).toBe("5px");
+  expect(closed.blockStart).toBe("4px");
+
+  await parent.click();
+  await expect.poll(() => page.evaluate(() => document.body.dataset["selected"])).toBe("parent");
+});

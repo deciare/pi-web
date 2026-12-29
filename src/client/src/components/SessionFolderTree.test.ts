@@ -24,7 +24,7 @@ const tree: NavigationTreeSnapshot = {
     { id: "f1", parentId: null, name: "Project work" },
     { id: "f2", parentId: "f1", name: "Ideas" },
   ],
-  placements: { root: ["f1"], child: ["f1"] },
+  placements: { root: ["f1"] },
   sessionIds: ["pinned"],
   sessions: [
     session("root", "2026-11-01T00:00:00Z", { name: "Root session", projectId: "p1", workspaceId: "w1" }),
@@ -51,18 +51,86 @@ function folderRows(element: SessionFolderTree): HTMLElement[] {
 }
 
 describe("session folder tree", () => {
-  it("renders folders, pinned-first rows, nested subsessions and Ungrouped", async () => {
+  it("renders folders, pinned-first rows, inherited subsessions and Ungrouped", async () => {
     const element = await mount();
     expect(folderRows(element).map((row) => row.dataset["folderId"])).toEqual(["f1", "f2", "ungrouped", "archived"]);
     const ids = rows(element).map((row) => row.dataset["sessionId"]);
-    expect(ids).toEqual(["root", "pinned", "loose"]);
+    // The child has no placement of its own, so it follows its parent into f1
+    // and renders under it, open by default like a folder.
+    expect(ids).toEqual(["root", "child", "pinned", "loose"]);
     expect(folderRows(element)[0]?.querySelector(".folder-count")?.textContent).toContain("2 sessions");
-    // The child row is hidden behind the subsession disclosure, not sorted as a root.
-    expect(ids).not.toContain("child");
-    const toggle = [...element.renderRoot.querySelectorAll<HTMLButtonElement>(".subsession-toggle")][0];
-    toggle?.click();
+    const root = rows(element).find((row) => row.dataset["sessionId"] === "root");
+    expect(root?.querySelector<HTMLElement>(".session-subsessions")?.textContent).toContain("1 subsession");
+    expect(rows(element).find((row) => row.dataset["sessionId"] === "child")?.dataset["depth"]).toBe("2");
+  });
+
+  it("collapses and expands a parent's subsessions from its row disclosure without selecting it", async () => {
+    const onSelect = vi.fn();
+    const element = await mount({ onSelect });
+    const root = rows(element).find((row) => row.dataset["sessionId"] === "root");
+    const disclosure = root?.querySelector<HTMLButtonElement>(".session-disclosure");
+    if (disclosure === undefined || disclosure === null) throw new Error("Missing disclosure");
+    expect(disclosure.classList.contains("ui-disclosure-indicator")).toBe(true);
+    expect(disclosure.getAttribute("aria-expanded")).toBe("true");
+    disclosure.click();
+    await element.updateComplete;
+    expect(onSelect).not.toHaveBeenCalled();
+    expect(rows(element).map((row) => row.dataset["sessionId"])).not.toContain("child");
+    expect(root?.querySelector<HTMLButtonElement>(".session-disclosure")?.getAttribute("aria-expanded")).toBe("false");
+    root?.querySelector<HTMLButtonElement>(".session-disclosure")?.click();
     await element.updateComplete;
     expect(rows(element).map((row) => row.dataset["sessionId"])).toContain("child");
+  });
+
+  it("reveals a selected child by expanding its parent", async () => {
+    const element = await mount();
+    const root = rows(element).find((row) => row.dataset["sessionId"] === "root");
+    root?.querySelector<HTMLButtonElement>(".session-disclosure")?.click();
+    await element.updateComplete;
+    expect(rows(element).map((row) => row.dataset["sessionId"])).not.toContain("child");
+    const selectedChild = element.tree?.sessions.find((session) => session.id === "child");
+    if (selectedChild === undefined) throw new Error("Missing child session");
+    element.selectedSession = selectedChild;
+    await element.updateComplete;
+    await element.updateComplete;
+    expect(rows(element).map((row) => row.dataset["sessionId"])).toContain("child");
+  });
+
+  it("shows an inherited folder as the current destination in the move dialog", async () => {
+    const element = await mount();
+    const child = rows(element).find((row) => row.dataset["sessionId"] === "child");
+    child?.querySelector<HTMLElement>(".action-menu-toggle")?.click();
+    await element.updateComplete;
+    const move = [...element.renderRoot.querySelectorAll<HTMLButtonElement>(".action-menu-panel button")].find((button) => button.textContent.trim() === "Move to folder…");
+    move?.click();
+    await element.updateComplete;
+    const options = [...element.renderRoot.querySelectorAll<HTMLButtonElement>(".ui-selection-option")];
+    expect(options.find((button) => button.textContent.includes("Project work"))?.disabled).toBe(true);
+    expect(options.find((button) => button.textContent.includes("Follow parent"))?.disabled).toBe(false);
+    expect(options.some((button) => button.textContent.includes("Ungrouped"))).toBe(false);
+  });
+
+  it("returns an explicitly placed child to its parent from the row menu", async () => {
+    const onSetPlacement = vi.fn().mockResolvedValue(undefined);
+    const placed: NavigationTreeSnapshot = { ...tree, placements: { root: ["f1"], child: ["f2"] } };
+    const element = await mount({ tree: placed, onSetPlacement });
+    const child = rows(element).find((row) => row.dataset["sessionId"] === "child");
+    child?.querySelector<HTMLElement>(".action-menu-toggle")?.click();
+    await element.updateComplete;
+    const follow = [...element.renderRoot.querySelectorAll<HTMLButtonElement>(".action-menu-panel button")].find((button) => button.textContent.trim() === "Follow parent");
+    if (follow === undefined) throw new Error("Missing follow-parent action");
+    follow.click();
+    await element.updateComplete;
+    expect(onSetPlacement).toHaveBeenCalledWith("child", []);
+  });
+
+  it("keeps a child placed in another folder where it was put", async () => {
+    const moved: NavigationTreeSnapshot = { ...tree, placements: { root: ["f1"], child: ["f2"] } };
+    const element = await mount({ tree: moved });
+    const ids = rows(element).map((row) => row.dataset["sessionId"]);
+    expect(ids).toEqual(["child", "root", "pinned", "loose"]);
+    const child = rows(element).find((row) => row.dataset["sessionId"] === "child");
+    expect(child?.querySelector(".orphan-marker")?.getAttribute("title")).toContain("outside this group");
   });
 
   it("selects a row and ignores clicks on its menu toggle", async () => {
