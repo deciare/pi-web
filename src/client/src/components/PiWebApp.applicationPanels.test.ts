@@ -76,7 +76,7 @@ it("uses bundled Info with no project, workspace or session and follows selectio
   expect(panel.shadowRoot?.textContent).toContain("remote machine");
   expect(panel.shadowRoot?.textContent).toContain("Workspace");
   expect(panel.shadowRoot?.textContent).toContain("/repo");
-  expect(app.shadowRoot?.querySelector("app-navigation-panel")?.shadowRoot?.querySelector("workspace-list")?.shadowRoot?.textContent).toContain("folder");
+  expect(app.shadowRoot?.querySelector("app-navigation-panel")?.shadowRoot?.querySelector("workspace-selector")).not.toBeNull();
 
   patchState(app, { selectedProject: undefined, selectedWorkspace: undefined });
   await settle(app);
@@ -96,8 +96,8 @@ it("runs the selected project's workspace creation action and refreshes just its
     { id: "new", title: "New workspace", placement: "workspace-create", run: create },
   ] } }) });
   const navigation = () => app.shadowRoot?.querySelector("app-navigation-panel")?.shadowRoot;
-  const workspaces = () => navigation()?.querySelector("workspace-list")?.shadowRoot;
-  const newButton = () => workspaces()?.querySelector<HTMLButtonElement>('button[aria-label="New workspace"]');
+  const workspaceSelector = () => navigation()?.querySelector("workspace-selector") as import("./WorkspaceSelector").WorkspaceSelector | null | undefined;
+  const newButton = () => workspaceSelector()?.shadowRoot?.querySelector("selector-control")?.shadowRoot?.querySelector<HTMLButtonElement>('button[aria-label="New workspace"]');
   expect(newButton()).toBeFalsy();
   const session = { id: "session", cwd: "/repo", path: "/private/session.jsonl", created: "now", modified: "now", messageCount: 1, firstMessage: "Conversation" };
   patchState(app, { selectedMachine: remote, projects: [project], selectedProject: project, selectedWorkspace: workspace, selectedSession: session, sessions: [session], workspaces: [workspace] });
@@ -109,10 +109,10 @@ it("runs the selected project's workspace creation action and refreshes just its
   button.click();
   await vi.waitFor(() => {
     expect(list).toHaveBeenCalledExactlyOnceWith(project.id, remote.id);
-    expect(workspaces()?.querySelector('[data-workspace-id="created"]')).toBeTruthy();
+    expect(workspaceSelector()?.workspaces.map((candidate) => candidate.id)).toContain("created");
   });
-  expect(workspaces()?.querySelector('[data-workspace-id="workspace"]')?.getAttribute("data-current")).toBe("true");
-  expect(navigation()?.querySelector("session-list")?.shadowRoot?.querySelector('[data-session-id="session"]')?.getAttribute("data-current")).toBe("true");
+  expect(workspaceSelector()?.selected?.id).toBe("workspace");
+  expect(navigation()?.querySelector("session-folder-tree")?.shadowRoot?.querySelector('[data-session-id="session"]')?.getAttribute("data-current")).toBe("true");
   expect(unrelated).not.toHaveBeenCalled();
 });
 

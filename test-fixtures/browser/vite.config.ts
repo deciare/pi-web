@@ -25,6 +25,7 @@ export default defineConfig({
         navigation: fileURLToPath(new URL("navigation.html", import.meta.url)),
         navigationReorder: fileURLToPath(new URL("navigation-reorder.html", import.meta.url)),
         navigationTabs: fileURLToPath(new URL("navigation-tabs.html", import.meta.url)),
+        folderTree: fileURLToPath(new URL("folder-tree.html", import.meta.url)),
         terminal: fileURLToPath(new URL("terminal.html", import.meta.url)),
         localization: fileURLToPath(new URL("localization.html", import.meta.url)),
         themes: fileURLToPath(new URL("themes.html", import.meta.url)),

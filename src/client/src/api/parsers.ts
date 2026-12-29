@@ -823,7 +823,7 @@ export function parseSessionStreamEvent(value: unknown): SessionUiEvent {
 }
 
 type RealtimeStreamEvent =
-  | Extract<GlobalSessionEvent, { type: "status.update" | "activity.update" | "session.name" | "session.created" | "session.metadata" | "models.changed" | "workspaces.changed" | "session-pins.changed" | "notices.updated" }>
+  | Extract<GlobalSessionEvent, { type: "status.update" | "activity.update" | "session.name" | "session.created" | "session.metadata" | "models.changed" | "workspaces.changed" | "session-pins.changed" | "navigation.changed" | "notices.updated" }>
   | MachineStatusUiEvent;
 
 export function parseRealtimeStreamEvent(value: unknown): RealtimeStreamEvent {
@@ -843,6 +843,8 @@ export function parseRealtimeStreamEvent(value: unknown): RealtimeStreamEvent {
       return { type: "models.changed", revision: requireNonNegativeSafeInteger(record, "revision") };
     case "workspaces.changed":
       return { type: "workspaces.changed", projectId: requireNonEmptyString(record, "projectId") };
+    case "navigation.changed":
+      return { type: "navigation.changed" };
     case "session-pins.changed":
       return {
         type: "session-pins.changed",

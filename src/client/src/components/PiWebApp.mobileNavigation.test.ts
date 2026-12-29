@@ -3,7 +3,7 @@
 import { LitElement } from "lit";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { api, type Project, type SessionInfo, type Workspace } from "../api";
-import { initialAppState } from "../appState";
+import { initialAppState, type AppState } from "../appState";
 import { AppShellController } from "../appShell/appShellController";
 import * as themeCatalogApi from "../themeCatalog";
 import { PiWebApp } from "./PiWebApp";
@@ -47,14 +47,13 @@ afterEach(async () => {
 });
 
 describe("mobile project selection", () => {
-  it("keeps Projects expanded while workspace resolution is pending", async () => {
+  it("shows loading feedback while workspace resolution is pending", async () => {
     const { app, resolution } = await mountNavigation();
     await clickProject(app, firstProject);
 
     expect(resolution).toHaveBeenCalledWith(firstProject.id, "local");
-    expectExpanded(app, "projects");
-    expect(list(app, "projects").shadowRoot?.querySelector('[aria-busy="true"]')).not.toBeNull();
-    expect(list(app, "projects").shadowRoot?.querySelector('[role="status"]')).not.toBeNull();
+    const control = selectors(app, "projects").shadowRoot?.querySelector("selector-control");
+    expect(control?.shadowRoot?.querySelector('[aria-busy="true"]')).not.toBeNull();
   });
 
   it.each([1, 2])("opens the resolved destination for %s worktrees before sessions finish loading", async (count) => {
@@ -64,13 +63,12 @@ describe("mobile project selection", () => {
     await flush(app);
 
     expect(sessionRequests).toHaveBeenCalledOnce();
-    expectExpanded(app, count === 1 ? "sessions" : "workspaces");
-    expect(list(app, "sessions").shadowRoot?.querySelector('[aria-busy="true"]') !== null).toBe(count === 1);
+    expect(tree(app).shadowRoot?.querySelector('[aria-busy="true"]') !== null).toBe(count === 1);
+    expect((Reflect.get(app, "state") as AppState).selectedWorkspace?.id).toBe(`${firstProject.id}-0`);
 
     finishSessions([]);
     await flush(app);
-    expectExpanded(app, count === 1 ? "sessions" : "workspaces");
-    expect(list(app, "sessions").shadowRoot?.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(tree(app).shadowRoot?.querySelector('[aria-busy="true"]')).toBeNull();
   });
 
   it.each(["resolution", "sessions"] as const)("clears loading feedback after a %s failure", async (phase) => {
@@ -83,55 +81,22 @@ describe("mobile project selection", () => {
       failSessions(new Error("Session lookup failed"));
     }
     await flush(app);
-    expectExpanded(app, phase === "resolution" ? "workspaces" : "sessions");
-    for (const section of ["projects", "sessions"] as const) {
-      expect(list(app, section).shadowRoot?.querySelector('[aria-busy="true"]')).toBeNull();
-    }
-  });
-
-  it.each(["resolution", "sessions"] as const)("does not override an explicit section choice during %s loading", async (phase) => {
-    const { app, resolveFirst, finishSessions } = await mountNavigation();
-    await clickProject(app, firstProject);
-    if (phase === "sessions") {
-      resolveFirst(2);
-      await flush(app);
-    }
-    // Use the actual disclosure, not the app's private section controller.
-    const projects = sectionToggle(app, "projects");
-    if (projects.getAttribute("aria-expanded") !== "true") {
-      projects.click();
-      await flush(app);
-    }
-    projects.click();
-    await flush(app);
-    expectExpanded(app, undefined);
-
-    if (phase === "resolution") resolveFirst(2);
-    finishSessions([]);
-    await flush(app);
-    expectExpanded(app, undefined);
+    const control = selectors(app, "projects").shadowRoot?.querySelector("selector-control");
+    expect(control?.shadowRoot?.querySelector('[aria-busy="true"]')).toBeNull();
+    expect(tree(app).shadowRoot?.querySelector('[aria-busy="true"]')).toBeNull();
   });
 
   it("does not let an older project's response replace a newer project's destination", async () => {
     const { app, resolveFirst, resolveSecond, finishSessions } = await mountNavigation();
     await clickProject(app, firstProject);
-    const projects = sectionToggle(app, "projects");
-    if (projects.getAttribute("aria-expanded") !== "true") {
-      projects.click();
-      await flush(app);
-    }
     await clickProject(app, secondProject);
     resolveSecond(2);
     await flush(app);
-    expectExpanded(app, "workspaces");
-
     resolveFirst(1);
     finishSessions([]);
     await flush(app);
-    expectExpanded(app, "workspaces");
-    sectionToggle(app, "projects").click();
-    await flush(app);
-    expect(list(app, "projects").shadowRoot?.querySelector('[aria-current="true"]')?.getAttribute("data-project-id")).toBe(secondProject.id);
+    const state = Reflect.get(app, "state") as AppState;
+    expect(state.selectedProject?.id).toBe(secondProject.id);
   });
 });
 
@@ -188,35 +153,31 @@ function deferred<T>() {
 
 type Section = "projects" | "workspaces" | "sessions";
 
-function list(app: PiWebApp, section: Section): LitElement {
+function selectorElement(app: PiWebApp, tag: string): LitElement | undefined {
   const panel = app.shadowRoot?.querySelector("app-navigation-panel");
-  const element = panel?.shadowRoot?.querySelector(`${section === "projects" ? "project" : section === "workspaces" ? "workspace" : "session"}-list`);
-  if (!(element instanceof LitElement)) throw new Error(`Missing ${section} list`);
+  const element = panel?.shadowRoot?.querySelector(tag);
+  return element instanceof LitElement ? element : undefined;
+}
+
+function tree(app: PiWebApp): LitElement {
+  const element = selectorElement(app, "session-folder-tree");
+  if (element === undefined) throw new Error("Missing session folder tree");
   return element;
 }
 
-function sectionToggle(app: PiWebApp, section: Section): HTMLButtonElement {
-  const button = list(app, section).shadowRoot?.querySelector("h2 button[aria-expanded]");
-  if (!(button instanceof HTMLButtonElement)) throw new Error(`Missing ${section} disclosure`);
-  return button;
-}
-
-function expectExpanded(app: PiWebApp, expected: Section | undefined): void {
-  for (const section of ["projects", "workspaces", "sessions"] as const) {
-    const element = app.shadowRoot?.querySelector("app-navigation-panel")?.shadowRoot?.querySelector(`${section === "projects" ? "project" : section === "workspaces" ? "workspace" : "session"}-list`);
-    // Providers can hide the workspace chooser; absence is not expansion.
-    if (element === null || element === undefined) {
-      expect(section).not.toBe(expected);
-      continue;
-    }
-    expect(sectionToggle(app, section).getAttribute("aria-expanded"), section).toBe(String(section === expected));
-  }
+function selectors(app: PiWebApp, section: Exclude<Section, "sessions">): LitElement {
+  const element = selectorElement(app, section === "projects" ? "project-selector" : "workspace-selector");
+  if (element === undefined) throw new Error(`Missing ${section} selector`);
+  return element;
 }
 
 async function clickProject(app: PiWebApp, project: Project): Promise<void> {
-  const row = list(app, "projects").shadowRoot?.querySelector(`[data-project-id="${project.id}"]`);
-  if (!(row instanceof HTMLElement)) throw new Error(`Missing project row ${project.id}`);
-  row.click();
+  const control = selectors(app, "projects").shadowRoot?.querySelector("selector-control");
+  const trigger = control?.shadowRoot?.querySelector<HTMLButtonElement>(".selector-trigger");
+  if (control === null || control === undefined || trigger === null || trigger === undefined) throw new Error("Missing project selector");
+  trigger.click();
+  await flush(app);
+  control.shadowRoot?.querySelector<HTMLElement>(`[data-option-id="${project.id}"]`)?.click();
   await flush(app);
 }
 
