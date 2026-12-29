@@ -1,7 +1,8 @@
 // @vitest-environment happy-dom
 
 import { afterEach, describe, expect, it, vi } from "vitest";
-import { SelectorControl } from "./SelectorControl";
+import { html } from "lit";
+import { SelectorControl, type SelectorOption } from "./SelectorControl";
 
 afterEach(() => { document.body.replaceChildren(); });
 
@@ -86,6 +87,23 @@ describe("selector control", () => {
     const empty = mount({ options: [] });
     await empty.updateComplete;
     expect(trigger(empty).disabled).toBe(true);
+  });
+
+  it("renders a supplied indicator in the selected value and each option row", async () => {
+    const optionsWithIndicator: SelectorOption[] = [
+      { id: "p1", label: "pi-web", detail: "/data/home/src/pi-web", indicator: html`<span class="activity-indicator terminal" role="img" aria-label="Project terminal active"></span>` },
+      { id: "p2", label: "airi", detail: "/data/home/airi" },
+    ];
+    const control = mount({ options: optionsWithIndicator });
+    await control.updateComplete;
+    expect(trigger(control).querySelector(".selector-indicator .activity-indicator.terminal")?.getAttribute("aria-label")).toBe("Project terminal active");
+    trigger(control).click();
+    await control.updateComplete;
+    const rendered = [...control.renderRoot.querySelectorAll<HTMLElement>("[role=option]")];
+    expect(rendered[0]?.querySelector(".selector-indicator .activity-indicator.terminal")?.getAttribute("aria-label")).toBe("Project terminal active");
+    // The slot is reserved on rows without a mark so names stay aligned.
+    expect(rendered[1]?.querySelector(".selector-indicator")).not.toBeNull();
+    expect(rendered[1]?.querySelector(".activity-indicator")).toBeNull();
   });
 
   it("forwards section focus moves without opening the list", async () => {

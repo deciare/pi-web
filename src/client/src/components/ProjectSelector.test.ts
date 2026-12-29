@@ -2,8 +2,10 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { trustApi, workspacesApi, type Project, type Workspace } from "../api";
+import { machineStatusSnapshot } from "../machineStatus.testSupport";
 import { installPopoverFake } from "./anchoredPopup.testSupport";
 import { ProjectSelector } from "./ProjectSelector";
+import type { SelectorControl } from "./SelectorControl";
 
 installPopoverFake();
 
@@ -27,6 +29,13 @@ async function mount(overrides: Partial<ProjectSelector> = {}): Promise<ProjectS
   document.body.append(selector);
   await selector.updateComplete;
   return selector;
+}
+
+async function controlOf(selector: ProjectSelector): Promise<SelectorControl> {
+  const control = selector.renderRoot.querySelector<SelectorControl>("selector-control");
+  if (control === null) throw new Error("Missing selector control");
+  await control.updateComplete;
+  return control;
 }
 
 function toggle(selector: ProjectSelector): HTMLButtonElement {
@@ -112,6 +121,30 @@ describe("project selector actions", () => {
     input.click();
     await vi.waitFor(() => { expect(trustApi.setWorkspaceTrust).toHaveBeenCalledWith(project.id, root.id, true, "remote-a"); });
     expect(trustApi.workspaceTrust).toHaveBeenCalledExactlyOnceWith(project.id, root.id, "remote-a");
+  });
+
+  it("shows terminal and unread indicators on projects in the closed value and the dropdown", async () => {
+    const statusSnapshot = machineStatusSnapshot({
+      projects: {
+        [project.id]: { "core:terminal": true, "core:unread": true },
+        [other.id]: { "core:unread": true },
+      },
+    });
+    const selector = await mount({ statusSnapshot });
+    const control = await controlOf(selector);
+    const closed = control.shadowRoot?.querySelector(".selector-trigger .unread-ring .activity-indicator.terminal");
+    expect(closed?.parentElement?.getAttribute("aria-label")).toBe("Unread sessions in this project · Project terminal active");
+    control.shadowRoot?.querySelector<HTMLButtonElement>(".selector-trigger")?.click();
+    await control.updateComplete;
+    const rendered = [...(control.shadowRoot?.querySelectorAll<HTMLElement>("[role=option]") ?? [])];
+    expect(rendered[0]?.querySelector(".unread-ring .activity-indicator.terminal")).not.toBeNull();
+    expect(rendered[1]?.querySelector(".activity-indicator.unread")?.getAttribute("aria-label")).toBe("Unread sessions in this project");
+  });
+
+  it("shows no indicator for projects with no status flags", async () => {
+    const selector = await mount({ statusSnapshot: machineStatusSnapshot({ projects: { [project.id]: {} } }) });
+    const control = await controlOf(selector);
+    expect(control.shadowRoot?.querySelector(".selector-indicator")).toBeNull();
   });
 
   it("closes the menu when the selection changes", async () => {

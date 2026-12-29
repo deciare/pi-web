@@ -2,8 +2,10 @@
 
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { trustApi, type Workspace } from "../api";
+import { machineStatusSnapshot } from "../machineStatus.testSupport";
 import { installPopoverFake } from "./anchoredPopup.testSupport";
 import { WorkspaceSelector } from "./WorkspaceSelector";
+import type { SelectorControl } from "./SelectorControl";
 
 installPopoverFake();
 
@@ -28,6 +30,13 @@ async function mount(overrides: Partial<WorkspaceSelector> = {}): Promise<Worksp
   document.body.append(selector);
   await selector.updateComplete;
   return selector;
+}
+
+async function controlOf(selector: WorkspaceSelector): Promise<SelectorControl> {
+  const control = selector.renderRoot.querySelector<SelectorControl>("selector-control");
+  if (control === null) throw new Error("Missing selector control");
+  await control.updateComplete;
+  return control;
 }
 
 function toggle(selector: WorkspaceSelector): HTMLButtonElement {
@@ -58,6 +67,17 @@ describe("workspace selector actions", () => {
     ]);
     const trust = menu(selector).querySelector('input[type="checkbox"]');
     expect(trust?.closest("label")?.textContent).toContain("Trusted");
+  });
+
+  it("shows a terminal indicator on workspaces in the dropdown", async () => {
+    const selector = await mount({ statusSnapshot: machineStatusSnapshot({ workspaces: { [feature.id]: { "core:terminal": true } } }) });
+    const control = await controlOf(selector);
+    expect(control.shadowRoot?.querySelector(".selector-trigger .activity-indicator")).toBeNull();
+    control.shadowRoot?.querySelector<HTMLButtonElement>(".selector-trigger")?.click();
+    await control.updateComplete;
+    const rendered = [...(control.shadowRoot?.querySelectorAll<HTMLElement>("[role=option]") ?? [])];
+    expect(rendered[0]?.querySelector(".activity-indicator")).toBeNull();
+    expect(rendered[1]?.querySelector(".activity-indicator.terminal")?.getAttribute("aria-label")).toBe("Workspace terminal active");
   });
 
   it("shows no actions without a selected workspace", async () => {

@@ -3,6 +3,7 @@ import { stylesheetIntegrationCapability } from "../plugins/styles";
 import { LitElement, css, html, nothing, type TemplateResult } from "lit";
 import { customElement, property, state } from "lit/decorators.js";
 import definitions from "./selector.messages";
+import { activityIndicatorStyles } from "../theme/base/activityIndicatorStyles";
 
 const messages = localization.registerMessages("core.selector", definitions);
 
@@ -12,6 +13,8 @@ export interface SelectorOption {
   label: string;
   /** Muted inline detail: a path, or rendered plugin label items. */
   detail?: string | TemplateResult;
+  /** Leading status mark, such as an activity/unread indicator; carries its own accessible label. */
+  indicator?: TemplateResult;
 }
 
 /**
@@ -141,6 +144,8 @@ export class SelectorControl extends LitElement {
     const selected = this.options.find((option) => option.id === this.selectedId);
     const primary = selected?.label ?? (this.primary || (this.loading ? messages.t("loading") : messages.t("none")));
     const secondary = selected?.detail ?? this.secondary;
+    // Reserve the mark slot for every row once any row has one, so labels stay aligned.
+    const hasIndicators = this.options.some((option) => option.indicator !== undefined);
     return html`
       <section class="selector" data-ui-context="selector" part="selector" aria-busy=${String(this.loading)}>
         <span class="selector-label">${this.label}</span>
@@ -160,6 +165,7 @@ export class SelectorControl extends LitElement {
               @keydown=${(event: KeyboardEvent) => { this.handleKeydown(event); }}
             >
               <span class="selector-value">
+                ${hasIndicators ? html`<span class="selector-indicator">${selected?.indicator ?? nothing}</span>` : null}
                 <span class="selector-primary" part="value">${primary}</span>
                 ${secondary === undefined || secondary === "" ? null : html`<span class="selector-separator" aria-hidden="true">·</span><small class="selector-detail" part="detail">${secondary}</small>`}
               </span>
@@ -177,6 +183,7 @@ export class SelectorControl extends LitElement {
                     @click=${() => { this.choose(index); }}
                     @pointermove=${() => { this.activeIndex = index; }}
                   >
+                    ${hasIndicators ? html`<span class="selector-indicator">${option.indicator ?? nothing}</span>` : null}
                     <span class="selector-primary">${option.label}</span>
                     ${option.detail === undefined || option.detail === "" ? null : html`<span class="selector-separator" aria-hidden="true">·</span><small class="selector-detail">${option.detail}</small>`}
                   </div>
@@ -190,7 +197,7 @@ export class SelectorControl extends LitElement {
     `;
   }
 
-  static override styles = [css`
+  static override styles = [activityIndicatorStyles, css`
     :host { display: block; --selector-inline-padding: 10px; }
     .selector { display: grid; grid-template-columns: auto minmax(0, 1fr); align-items: center; gap: 8px; padding-block: 6px; padding-inline: var(--selector-inline-padding); border-bottom: 1px solid var(--pi-border-muted); }
     /* With a trailing action the control hands its end inset to that column, so the
@@ -205,6 +212,7 @@ export class SelectorControl extends LitElement {
     .selector-trigger:disabled { cursor: default; opacity: .7; }
     .selector-trigger:focus-visible { outline: 2px solid var(--pi-accent); outline-offset: 1px; }
     .selector-value { flex: 1 1 auto; min-width: 0; display: flex; align-items: baseline; gap: 6px; overflow: hidden; }
+    .selector-indicator { flex: 0 0 auto; align-self: center; display: inline-grid; place-items: center; width: 10px; height: 10px; }
     .selector-primary { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
     .selector-separator { flex: 0 0 auto; color: var(--pi-dim, var(--pi-muted)); }
     .selector-detail { min-width: 0; flex: 0 1 auto; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; color: var(--pi-muted); font-size: 11px; font-weight: 400; }
