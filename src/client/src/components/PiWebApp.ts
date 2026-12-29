@@ -4271,24 +4271,16 @@ export class PiWebApp extends LitElement {
     return {
       ...this.plugins.promptChipMethods(pluginId, target),
       insertText: (text: string) => {
-        const editor = this.promptEditor?.view;
+        const editor = this.promptEditor;
         if (!editor) return;
-        if (!editor.hasFocus) editor.focus();
-        const sel = editor.state.selection.main;
-        editor.dispatch({
-          changes: { from: sel.from, to: sel.to, insert: text },
-          selection: { anchor: sel.from + text.length },
-        });
+        if (!editor.hasFocus()) editor.focusInput();
+        editor.insertText(text);
       },
       getText: () => {
-        return this.promptEditor?.view?.state.doc.toString() ?? "";
+        return this.promptEditor?.text ?? "";
       },
       getSelection: () => {
-        const editor = this.promptEditor?.view;
-        if (!editor) return null;
-        const sel = editor.state.selection.main;
-        if (sel.empty) return null;
-        return { start: sel.from, end: sel.to, text: editor.state.sliceDoc(sel.from, sel.to) };
+        return this.promptEditor?.getSelection() ?? null;
       },
     };
   }
@@ -5011,7 +5003,7 @@ export class PiWebApp extends LitElement {
     if (target.action === "edit") {
       const confirmation = queuedMessageRecallConfirmation(target.expectedQueue, target.index);
       if (confirmation !== undefined && !window.confirm(confirmation)) return;
-      if ((editor?.view?.state.doc.toString() ?? "") !== "" && !window.confirm(chatActionMessages.t("recallDraft"))) return;
+      if ((editor?.text ?? "") !== "" && !window.confirm(chatActionMessages.t("recallDraft"))) return;
     }
     this.queuedMessageActionTarget = target;
     try {
@@ -5144,7 +5136,7 @@ export class PiWebApp extends LitElement {
         if (action === "fork") return this.sessions.actOnMessage(input.message.entryId, action);
         if (this.messageRevertTarget !== undefined || this.queuedMessageActionTarget !== undefined) throw new HistoryActionError("draftActionPending");
         const editor = this.promptEditor;
-        const draft = editor?.view?.state.doc.toString() ?? "";
+        const draft = editor?.text ?? "";
         if (input.message.role === "user" && draft !== "" && !window.confirm(chatActionMessages.t("backDraft"))) return;
 
         const target = { machineId: input.machine.id, sessionId: input.session.id };

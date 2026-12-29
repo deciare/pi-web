@@ -292,9 +292,9 @@ export const promptEditorLayoutStyles = css`
   .attach-source-panel .attach-source-icon .prompt-action-icon { width: 16px; height: 16px; fill: none; stroke: currentColor; stroke-width: 2; stroke-linecap: round; stroke-linejoin: round; pointer-events: none; }
   textarea { box-sizing: border-box; width: 100%; min-height: 54px; max-height: 220px; resize: none; overflow: hidden; border-radius: 0; border: 0; background: var(--pi-bg); color: var(--pi-text); font: var(--pi-control-font-size, 16px)/1.4 var(--pi-control-font-family, var(--pi-font, system-ui, sans-serif)); }
   textarea { overflow-y: auto; padding: 12px 16px; }
-  textarea:focus-visible, .markdown-editor:focus-within { outline: 2px solid var(--pi-accent); outline-offset: -2px; }
+  textarea:focus-visible { outline: 2px solid var(--pi-accent); outline-offset: -2px; }
   .shell-mode textarea { background: var(--pi-success-bg); }
-  .shell-mode textarea:focus-visible, .shell-mode .markdown-editor:focus-within { outline-color: var(--pi-success); }
+  .shell-mode textarea:focus-visible { outline-color: var(--pi-success); }
   .mode-hint { position: absolute; inset-inline-end: 46px; bottom: 8px; box-sizing: border-box; max-width: calc(100% - 54px); overflow-wrap: anywhere; border: 1px solid var(--pi-success-border); border-radius: 999px; background: var(--pi-success-surface); color: var(--pi-success); padding: 2px 8px; font-size: 12px; pointer-events: none; }
   .prompt-chips, .attachments { display: flex; flex-wrap: wrap; align-items: center; gap: 8px; margin: 8px 12px; }
   .prompt-chip { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%; border: 1px solid var(--pi-border); border-radius: 8px; background: var(--pi-bg); padding-inline-start: 6px; }

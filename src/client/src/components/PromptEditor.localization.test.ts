@@ -3,16 +3,21 @@ import { afterEach, expect, it, vi } from "vitest";
 import { localization } from "../localization/browser";
 import { promptEditorMessages as messages } from "../promptEditorMessages";
 import { api } from "../api";
-import { undo } from "@codemirror/commands";
+import { undo } from "@milkdown/kit/prose/history";
 import { PromptEditor } from "./PromptEditor";
 import type { AutocompleteMenu } from "./AutocompleteMenu";
 import { installPopoverFake } from "./anchoredPopup.testSupport";
+import { promptDocumentText, promptEditorView, setPromptDocument, settleComposer } from "./promptEditor.testSupport";
 
 installPopoverFake();
 
 let release: (() => void) | undefined;
 let stopStatusChurn: (() => void) | undefined;
 afterEach(async () => {
+  // Focus is document-wide state: a removed element left focused makes
+  // happy-dom's `activeElement` unusable for the next test's ProseMirror view.
+  const active = document.activeElement;
+  if (active instanceof HTMLElement) active.blur();
   document.body.replaceChildren();
   release?.();
   release = undefined;
@@ -29,7 +34,7 @@ function required<T>(value: T | undefined | null): T {
 async function mount(): Promise<PromptEditor> {
   const editor = new PromptEditor();
   document.body.append(editor);
-  await editor.updateComplete;
+  await promptEditorView(editor);
   return editor;
 }
 async function language(editor: PromptEditor, value: string): Promise<void> {
@@ -38,7 +43,7 @@ async function language(editor: PromptEditor, value: string): Promise<void> {
   await editor.updateComplete;
 }
 
-it("updates CodeMirror hints and accessibility without replacing document, history, selection or focus", async () => {
+it("updates editor hints and accessibility without replacing document, history, selection or focus", async () => {
   release = localization.registerCatalog({ id: "composer-test", namespace: "core.promptEditor", locale: "de", load: () => Promise.resolve({
     placeholder: "Schreibe / @ #", message: "Nachricht", attach: "Dateien anhängen",
   }) });
@@ -47,31 +52,36 @@ it("updates CodeMirror hints and accessibility without replacing document, histo
   await editor.updateComplete;
   stopStatusChurn = localization.subscribe(() => { if (editor.status) editor.status = { ...editor.status, cost: editor.status.cost + 1 }; });
   const view = required(editor.view);
-  const content = view.contentDOM;
+  // The hint is the composer's own element: the editor never holds placeholder
+  // text, which is what keeps it out of the document and off the wire.
+  const hint = () => editor.renderRoot.querySelector(".prompt-placeholder");
   await language(editor, "de");
-  expect(content.getAttribute("aria-placeholder")).toBe("Schreibe / @ #");
-  expect(content.getAttribute("data-placeholder")).toBe("Schreibe / @ #");
-  expect(content.textContent).toBe("");
+  expect(hint()?.getAttribute("data-placeholder")).toBe("Schreibe / @ #");
+  expect(view.dom.textContent).toBe("");
   editor.replaceText("Raw العربية / @ # <tag>");
-  view.dispatch({ selection: { anchor: 4, head: 10 } });
+  await settleComposer();
+  setPromptDocument(editor, "Raw العربية / @ # <tag>", 4);
   view.focus();
+  const content = view.dom;
   const state = view.state;
   for (const locale of ["en-XA", "ar-XB", "en"]) {
     await language(editor, locale);
     expect(editor.view).toBe(view);
-    expect(view.contentDOM).toBe(content);
+    expect(view.dom).toBe(content);
     expect(view.state.doc).toBe(state.doc);
     expect(view.state.selection.eq(state.selection)).toBe(true);
-    expect(editor.shadowRoot?.activeElement).toBe(content);
-    expect(content.getAttribute("aria-label")).toBe(messages.t("message"));
-    expect(content.getAttribute("aria-placeholder")).toBe(messages.t("placeholder"));
+    expect(view.hasFocus()).toBe(true);
+    expect(view.dom.getAttribute("aria-label")).toBe(messages.t("message"));
+    expect(hint()).toBeNull();
     expect(editor.shadowRoot?.querySelector(".editor-attach")?.getAttribute("aria-label")).toBe(messages.t("attach"));
   }
   stopStatusChurn();
   stopStatusChurn = undefined;
-  expect(undo(view)).toBe(true);
-  expect(view.state.doc.toString()).toBe("");
-  expect(content.getAttribute("data-placeholder")).toBe(messages.t("placeholder"));
+  expect(undo(view.state, view.dispatch)).toBe(true);
+  await settleComposer();
+  await editor.updateComplete;
+  expect(promptDocumentText(editor)).toBe("");
+  expect(hint()?.getAttribute("data-placeholder")).toBe(messages.t("placeholder"));
 });
 
 it("retains chips, draft and in-flight submission and localizes settled feedback", async () => {
@@ -89,7 +99,7 @@ it("retains chips, draft and in-flight submission and localizes settled feedback
     await language(editor, locale);
     expect(root.querySelector(".send-button")).toBe(send);
     expect(send.disabled).toBe(true);
-    expect(editor.view?.state.doc.toString()).toBe("Do not translate العربية");
+    expect(promptDocumentText(editor)).toBe("Do not translate العربية");
     expect(root.querySelector(".prompt-chip span")?.textContent).toBe("Raw <chip>");
     expect(root.querySelector(".prompt-chip button")?.getAttribute("aria-label")).toBe(messages.t("remove", { name: "Raw <chip>" }));
   }
@@ -129,6 +139,9 @@ it("keeps attachment capture failures live without freezing translated text", as
   expect(root.activeElement).toBe(delivery);
   expect(delivery.value).toBe("folder");
   expect(delivery.querySelector('option[value="folder"]')?.textContent).toBe(messages.t("folder", { folder: editor.attachmentsFolder }));
+  // happy-dom keeps a detached element as `activeElement` otherwise, and the
+  // next test's ProseMirror view then cannot resolve its own root's activeElement.
+  delivery.blur();
 });
 
 it("localizes loaded file completion annotations without reloading or changing insertion values", async () => {
@@ -137,7 +150,7 @@ it("localizes loaded file completion annotations without reloading or changing i
   editor.projectId = "project";
   editor.workspaceId = "workspace";
   await editor.updateComplete;
-  editor.view?.dispatch({ changes: { from: 0, insert: "@raw" }, selection: { anchor: 4 } });
+  setPromptDocument(editor, "@raw");
   await editor.updateComplete;
   await editor.updateComplete;
   const menu = required(editor.shadowRoot?.querySelector<AutocompleteMenu>("autocomplete-menu"));
@@ -153,5 +166,5 @@ it("localizes loaded file completion annotations without reloading or changing i
   }
   expect(files).toHaveBeenCalledTimes(1);
   button.dispatchEvent(new MouseEvent("mousedown", { bubbles: true, cancelable: true }));
-  expect(editor.view?.state.doc.toString()).toBe("@raw/path.ts ");
+  expect(promptDocumentText(editor)).toBe("@raw/path.ts ");
 });

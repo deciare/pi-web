@@ -4,6 +4,7 @@ import { api, type FileSuggestion } from "../api";
 import type { AutocompleteMenu } from "./AutocompleteMenu";
 import { PromptEditor } from "./PromptEditor";
 import { installPopoverFake } from "./anchoredPopup.testSupport";
+import { promptDocumentText, requiredView, setPromptDocument } from "./promptEditor.testSupport";
 
 installPopoverFake();
 
@@ -21,13 +22,14 @@ async function mountEditor() {
   editor.workspaceId = "workspace-a";
   document.body.append(editor);
   await editor.updateComplete;
+  // Fake timers are installed, so the composer's mount tick is advanced
+  // explicitly instead of being awaited through the real clock.
+  await vi.advanceTimersByTimeAsync(0);
+  const view = requiredView(editor);
   editor.focusInput();
-  const view = editor.view;
   const menu = editor.shadowRoot?.querySelector<AutocompleteMenu>("autocomplete-menu");
-  if (view === undefined || menu == null) throw new Error("Expected a mounted editor and completion menu");
-  const type = (text: string) => {
-    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: text.length } });
-  };
+  if (menu == null) throw new Error("Expected a mounted editor and completion menu");
+  const type = (text: string) => { setPromptDocument(editor, text); };
   return { editor, view, menu, type };
 }
 
@@ -55,7 +57,7 @@ describe("PromptEditor file completions", () => {
     type("@read");
     await editor.updateComplete;
     expect(menu.items).toEqual([]);
-    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
+    view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Tab", bubbles: true, cancelable: true }));
     expect(files).toHaveBeenCalledTimes(2);
     expect(files.mock.calls[1]?.[0]).toBe("read");
     await vi.advanceTimersByTimeAsync(150);
@@ -86,7 +88,7 @@ describe("PromptEditor file completions", () => {
     const files = vi.spyOn(api, "files").mockReturnValue(pending.promise);
     const { editor, view, menu, type } = await mountEditor();
     type("@r");
-    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
+    view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Escape", bubbles: true, cancelable: true }));
     await vi.advanceTimersByTimeAsync(150);
     expect(files).not.toHaveBeenCalled();
 
@@ -111,9 +113,11 @@ describe("PromptEditor file completions", () => {
     await vi.advanceTimersByTimeAsync(150);
     expect(menu.items.map((item) => item.insertText)).toEqual(["@src/"]);
 
-    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
+    view.dom.dispatchEvent(new KeyboardEvent("keydown", { key: "Enter", bubbles: true, cancelable: true }));
     await editor.updateComplete;
-    expect(view.state.doc.toString()).toBe("@src/");
+    // The composer answers a picked directory from the cache on a microtask.
+    await vi.advanceTimersByTimeAsync(150);
+    expect(promptDocumentText(editor)).toBe("@src/");
     expect(menu.items.map((item) => item.insertText)).toEqual(["@src/index.ts"]);
     expect(files).toHaveBeenCalledTimes(2);
   });
@@ -126,7 +130,7 @@ describe("PromptEditor file completions", () => {
     type("open @src");
     await editor.updateComplete;
     expect(files).toHaveBeenCalledOnce();
-    expect(menu.items[0]).toMatchObject({ insertText: "@src/", replaceFrom: 5, replaceTo: 9 });
+    expect(menu.items[0]).toMatchObject({ insertText: "@src/", replaceFrom: 6, replaceTo: 10 });
 
     type("!@src");
     await vi.advanceTimersByTimeAsync(150);

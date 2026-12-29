@@ -13,6 +13,7 @@ import { ChatView } from "./ChatView";
 import { PiWebApp } from "./PiWebApp";
 import { PromptEditor } from "./PromptEditor";
 import { localization } from "../localization/browser";
+import { promptDocumentText, promptEditorView, setPromptDocument, settleComposer, requiredView } from "./promptEditor.testSupport";
 
 const removeCatalogs: (() => void)[] = [];
 
@@ -146,20 +147,20 @@ it("restores an empty live composer without confirming or waiting for history", 
   await vi.waitFor(() => { expect(navigateTree).toHaveBeenCalledOnce(); });
   expect(confirm).not.toHaveBeenCalled();
   expect(editor.disabled).toBe(true);
-  expect(editor.view?.state.readOnly).toBe(true);
+  expect(requiredView(editor).editable).toBe(false);
   navigation.resolve({ cancelled: false, editorText: "Hello" });
   await vi.waitFor(() => {
     expect(transcriptSnapshot).toHaveBeenCalledOnce();
-    expect(editor.view?.state.doc.toString()).toBe("Hello");
+    expect(promptDocumentText(editor)).toBe("Hello");
     expect(editor.disabled).toBe(false);
   });
-  expect(editor.view?.state.readOnly).toBe(false);
+  expect(requiredView(editor).editable).toBe(true);
   expect(loadDraft(machineSessionKey("local", session.id))).toBe("Hello");
   expect(view.shadowRoot?.querySelector(".suggested-input")).toBeNull();
-  editor.view?.dispatch({ changes: { from: 0, to: 5, insert: "typed during refresh" } });
+  setPromptDocument(editor, "typed during refresh");
   refresh.resolve(await freshTranscript());
   await vi.waitFor(() => { expect(view.shadowRoot?.querySelector(".msg-action:disabled")).toBeNull(); });
-  expect(editor.view?.state.doc.toString()).toBe("typed during refresh");
+  expect(promptDocumentText(editor)).toBe("typed during refresh");
   expect(loadDraft(machineSessionKey("local", session.id))).toBe("typed during refresh");
   expect(view.shadowRoot?.querySelector(".suggested-input")).toBeNull();
 });
@@ -176,7 +177,7 @@ it("going back to an assistant message preserves the draft without a replacement
     expect(editor.disabled).toBe(false);
   });
   expect(confirm).not.toHaveBeenCalled();
-  expect(editor.view?.state.doc.toString()).toBe("unsent draft");
+  expect(promptDocumentText(editor)).toBe("unsent draft");
   expect(loadDraft(machineSessionKey("local", session.id))).toBe("unsent draft");
 });
 
@@ -191,23 +192,38 @@ it("cancelling replacement leaves the live draft and history unchanged", async (
   });
   expect(runCommand).not.toHaveBeenCalled();
   expect(navigateTree).not.toHaveBeenCalled();
-  expect(editor.view?.state.doc.toString()).toBe("unsent draft");
+  expect(promptDocumentText(editor)).toBe("unsent draft");
   expect(loadDraft(machineSessionKey("local", session.id))).toBe("unsent draft");
   expect(editor.disabled).toBe(false);
 });
 
-it.each(["unsent draft", " \n"])("replaces non-empty text only after explicit confirmation (%j)", async (draft) => {
-  const { editor, view, navigateTree } = await setupComposerChat(draft);
+it("replaces non-empty text only after explicit confirmation", async () => {
+  const { editor, view, navigateTree } = await setupComposerChat("unsent draft");
   const confirm = vi.fn(() => true);
   vi.stubGlobal("confirm", confirm);
   click(view, "Go back to this message");
   await vi.waitFor(() => {
     expect(navigateTree).toHaveBeenCalledOnce();
-    expect(editor.view?.state.doc.toString()).toBe("Hello");
+    expect(promptDocumentText(editor)).toBe("Hello");
     expect(editor.disabled).toBe(false);
   });
   expect(confirm).toHaveBeenCalledExactlyOnceWith("Going back will replace your unsent draft. Continue?");
   expect(loadDraft(machineSessionKey("local", session.id))).toBe("Hello");
+});
+
+it("treats a whitespace-only draft as nothing to replace, so navigation asks nothing", async () => {
+  // The Markdown document cannot hold whitespace alone: it parses to an empty
+  // composer, so there is no draft to lose and no confirmation to raise.
+  const { editor, view, navigateTree } = await setupComposerChat(" \n");
+  const confirm = vi.fn(() => true);
+  vi.stubGlobal("confirm", confirm);
+  expect(editor.text).toBe("");
+  click(view, "Go back to this message");
+  await vi.waitFor(() => {
+    expect(navigateTree).toHaveBeenCalledOnce();
+    expect(promptDocumentText(editor)).toBe("Hello");
+  });
+  expect(confirm).not.toHaveBeenCalled();
 });
 
 it.each(["cancelled", "failed"] as const)("unlocks and preserves the composer when go-back is %s", async (outcome) => {
@@ -221,7 +237,7 @@ it.each(["cancelled", "failed"] as const)("unlocks and preserves the composer wh
     expect(editor.disabled).toBe(false);
     expect(actionButton(view, "Go back to this message").disabled).toBe(false);
   });
-  expect(editor.view?.state.doc.toString()).toBe("unsent draft");
+  expect(promptDocumentText(editor)).toBe("unsent draft");
   expect(loadDraft(machineSessionKey("local", session.id))).toBe("unsent draft");
 });
 
@@ -250,7 +266,7 @@ it("confirms queue recall consequences and protects an existing composer draft",
     "Recalling will replace your unsent draft. Continue?",
   ]);
   expect(mutate).not.toHaveBeenCalled();
-  expect(editor.view?.state.doc.toString()).toBe("unsent draft");
+  expect(promptDocumentText(editor)).toBe("unsent draft");
 });
 
 it("resolves both destructive confirmations at invocation after live language changes", async () => {
@@ -280,7 +296,7 @@ it("resolves both destructive confirmations at invocation after live language ch
   ]);
   expect(mutate).not.toHaveBeenCalled();
   expect(editor.disabled).toBe(false);
-  expect(editor.view?.state.doc.toString()).toBe("RAW unsent draft");
+  expect(promptDocumentText(editor)).toBe("RAW unsent draft");
 
   Reflect.set(app, "state", state);
   app.requestUpdate();
@@ -290,7 +306,7 @@ it("resolves both destructive confirmations at invocation after live language ch
   click(view, "Go back to this message");
   await vi.waitFor(() => { expect(confirm).toHaveBeenCalledExactlyOnceWith("Entwurf durch früheren Text ersetzen?"); });
   expect(runCommand).not.toHaveBeenCalled();
-  expect(editor.view?.state.doc.toString()).toBe("RAW unsent draft");
+  expect(promptDocumentText(editor)).toBe("RAW unsent draft");
 });
 
 it.each([false, true])("locks the composer during queue recall and warns only for attachments (%s)", async (hasAttachments) => {
@@ -330,9 +346,10 @@ async function setupComposerChat(draft: string, role: "user" | "assistant" = "us
   const editor = context.app.shadowRoot?.querySelector("prompt-editor");
   const view = context.app.shadowRoot?.querySelector("chat-view");
   if (!(editor instanceof PromptEditor) || !(view instanceof ChatView)) throw new Error("Expected real composer and chat view");
-  await editor.updateComplete;
+  await promptEditorView(editor);
   await view.updateComplete;
   editor.replaceText(draft);
+  await settleComposer();
   await editor.updateComplete;
   return { ...context, editor, view, runCommand, navigateTree, transcriptSnapshot };
 }

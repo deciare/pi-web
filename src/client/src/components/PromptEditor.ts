@@ -1,10 +1,7 @@
 import { LocalizationController } from "../localization/browser";
 import { promptEditorMessages as messages } from "../promptEditorMessages";
-import { defaultKeymap, history, historyKeymap, indentWithTab, insertNewlineAndIndent } from "@codemirror/commands";
-import { markdown, deleteMarkupBackward, insertNewlineContinueMarkup } from "@codemirror/lang-markdown";
-import { EditorSelection, EditorState, Compartment } from "@codemirror/state";
-import { drawSelection, EditorView, keymap } from "@codemirror/view";
-import { defaultHighlightStyle, indentOnInput, indentUnit, syntaxHighlighting } from "@codemirror/language";
+import { MarkdownEditor } from "../editor/MarkdownEditor";
+import type { EditorView } from "@milkdown/kit/prose/view";
 import { stylesheetIntegrationCapability } from "../plugins/styles";
 import { ComposerModelControls, type ComposerModelControlTarget } from "../plugins/composerModelControls";
 import type { ComposerModelControlContribution } from "../../../plugin-api";
@@ -18,7 +15,6 @@ import { inputModeForDraft, inputModesEqual, type InputMode } from "../inputMode
 import { machineSessionKey } from "../machineKeys";
 import type { StagedPromptChip } from "../promptChips";
 import { detectPromptCompletionTrigger, fileCompletionInsertText, modelCompletionChoices, type PromptCompletionTrigger } from "../promptCompletions";
-import { promptArgumentHintExtension, setPromptArgumentHint } from "../promptArgumentHint";
 import { clearDraft, loadDraft, saveDraft } from "../promptDraftStorage";
 import { clearStagedAttachments, loadStagedAttachments, saveStagedAttachments, type PendingAttachment } from "../promptAttachmentStaging";
 import { loadAttachmentDelivery, saveAttachmentDelivery } from "../attachmentPreferences";
@@ -49,15 +45,6 @@ function shouldShowAttachSourceMenu(): boolean {
   return typeof navigator !== "undefined" && /Android/i.test(navigator.userAgent);
 }
 
-// The empty-prompt hint is CSS-generated content on the editable element, not a
-// CodeMirror placeholder widget. Text nodes inside contenteditable can become
-// iOS keyboard context, and a widget inside the empty line makes iOS place the
-// caret after it; CodeMirror then moves the selection before it, which
-// dismisses the native long-press edit menu.
-function emptyDocumentContentAttributes(state: EditorState): Record<string, string> {
-  return state.doc.length === 0 ? { "data-empty": "" } : {};
-}
-
 type PromptSendArgs = [text: string, streamingBehavior?: "steer" | "followUp", attachments?: PromptAttachment[], delivery?: PromptAttachmentDelivery, folder?: string, chips?: readonly StagedPromptChip[]];
 // Existing composer consumers may still send fire-and-forget; only a boolean
 // promise confirms the new chip-bearing submission path.
@@ -66,17 +53,6 @@ type PromptSendHandler = ((...args: PromptSendArgs) => void | Promise<void>) | (
 function isPlainEscape(event: KeyboardEvent): boolean {
   return event.key === "Escape" && !event.ctrlKey && !event.metaKey && !event.altKey && !event.shiftKey;
 }
-
-/**
- * `defaultKeymap` binds block comment to `Alt-A`, whose macOS spelling is `Ctrl-A`. Two
- * problems follow. CodeMirror resolves a shifted letter back to that binding through the
- * unshifted base character, so `Ctrl-Shift-A` inserts a comment where macOS selects to the
- * start of the line — a key macOS users press constantly in a composer. And on macOS the
- * claim is invisible in the shortcut settings, because it belongs to the editor rather than
- * to a PI WEB action. Drop the claim: `Mod-/` still toggles a block comment (`<!-- -->` in
- * markdown), so nothing is lost, and Ctrl-A belongs to the platform's own line editing.
- */
-const editorKeymapWithoutBlockCommentShortcut = defaultKeymap.filter((binding) => binding.mac !== "Ctrl-A");
 
 @customElement("prompt-editor")
 export class PromptEditor extends LitElement {
@@ -141,6 +117,8 @@ export class PromptEditor extends LitElement {
   @state() private chipSendingKey: string | undefined = undefined;
   @state() private chipError: { kind: "retry" } | { kind: "failed"; error: string } | undefined = undefined;
   @state() private attachSourceOpen = false;
+  // Placeholder visibility is the only draft-derived value the template shows.
+  @state() private blank = true;
   private readonly attachPopup = new AnchoredPopupController(this, () => {
     if (!this.attachSourceOpen || !this.attachButton || !this.attachSourcePanel) return undefined;
     return {
@@ -157,11 +135,8 @@ export class PromptEditor extends LitElement {
   private readonly fileCompletionCache = new Map<string, { files: FileSuggestion[]; expiresAt: number }>();
   private commandCompletionLookup: CommandCompletionLookup | undefined;
   private commandCompletionActive = false;
-  private editor: EditorView | undefined;
+  private editor: MarkdownEditor | undefined;
   private editorLabelsDirty = true;
-  private readonly editorLabelsCompartment = new Compartment();
-  private readonly editableCompartment = new Compartment();
-  private readonly readOnlyCompartment = new Compartment();
   private readonly mobilePromptEnterMedia = typeof window !== "undefined" && "matchMedia" in window
     ? window.matchMedia(MOBILE_PROMPT_ENTER_MEDIA_QUERY) : undefined;
   private readonly handleShortcutMediaChange = (): void => { this.requestUpdate(); };
@@ -169,6 +144,11 @@ export class PromptEditor extends LitElement {
   private focusWhenReady = false;
   private readonly modelControlMounts = new ComposerModelControls();
   private mountedModelControls: HTMLElement[] = [];
+
+  /** The underlying editor view, or undefined before the composer mounts. */
+  get view(): EditorView | undefined {
+    return this.editor?.view;
+  }
 
   protected override willUpdate(changed: PropertyValues<this>) {
     this.mountedModelControls = this.modelControlMounts.update(this.modelControlTarget(), this.modelControls);
@@ -195,6 +175,12 @@ export class PromptEditor extends LitElement {
     this.attachmentError = undefined;
     this.chipError = undefined;
     this.currentInputMode = inputModeForDraft(this.draft);
+    // A switch replaces the document a moment later, so no further edit arrives
+    // to invalidate the request: bump the version here, or a response started
+    // for the previous session repopulates the menu over the new draft.
+    this.requestVersion += 1;
+    this.completions = [];
+    this.selectedIndex = 0;
   }
 
   protected override shouldUpdate(changed: PropertyValues<this>): boolean {
@@ -231,10 +217,10 @@ export class PromptEditor extends LitElement {
   protected override updated(changed: PropertyValues) {
     if (this.editorLabelsDirty) {
       this.editorLabelsDirty = false;
-      this.editor?.dispatch({ effects: this.editorLabelsCompartment.reconfigure(this.editorLabels()) });
+      this.editor?.setLabel(messages.t("message"));
     }
-    if (changed.has("disabled")) this.updateEditorDisabledState();
-    if (changed.has("sessionId") || changed.has("machineId")) this.syncEditorDoc();
+    if (changed.has("disabled")) this.editor?.setReadOnly(this.disabled);
+    if (changed.has("sessionId") || changed.has("machineId")) this.setEditorText(this.draft);
     if (this.focusWhenReady && this.editor !== undefined) {
       this.focusWhenReady = false;
       if (!this.disabled) this.editor.focus();
@@ -271,6 +257,7 @@ export class PromptEditor extends LitElement {
           <div class="editor-input">
             ${this.disabled ? null : html`<shortcut-hint action="core:prompt.focus" style="inset-inline-end: 48px"></shortcut-hint>`}
             <div class=${`markdown-editor${this.disabled ? " markdown-editor-disabled" : ""}`} aria-label=${messages.t("message")} aria-disabled=${this.disabled ? "true" : "false"}></div>
+            ${this.blank ? html`<span class="prompt-placeholder" data-placeholder=${messages.t("placeholder")}></span>` : null}
             ${this.chatNavigation === undefined ? null : html`<div class="editor-chat-navigation">${this.chatNavigation}</div>`}
             <input class="attachment-input" type="file" multiple hidden @change=${(event: Event) => { void this.handleFileInput(event); }} />
             <input class="attachment-image-input" type="file" multiple accept="image/*" hidden @change=${(event: Event) => { void this.handleFileInput(event); }} />
@@ -314,14 +301,7 @@ export class PromptEditor extends LitElement {
     const key = draftStorageKey(this.machineId, this.sessionId);
     if (key !== undefined) saveDraft(key, text);
 
-    const editor = this.editor;
-    if (editor !== undefined) {
-      const current = editor.state.doc.toString();
-      editor.dispatch({
-        ...(current === text ? {} : { changes: { from: 0, to: current.length, insert: text } }),
-        selection: EditorSelection.cursor(text.length),
-      });
-    }
+    this.setEditorText(text);
 
     // Invalidate completion requests started for either the previous document or
     // the replacement dispatch, then return the editor to a clean completion state.
@@ -329,9 +309,26 @@ export class PromptEditor extends LitElement {
     this.currentInputMode = inputModeForDraft(text);
   }
 
-  /** Get the underlying CM6 EditorView, or undefined if not yet mounted. */
-  get view(): EditorView | undefined {
-    return this.editor;
+  /** The composer's text, as Markdown source. */
+  get text(): string {
+    return this.draft;
+  }
+
+  hasFocus(): boolean {
+    return this.editor?.hasFocus ?? false;
+  }
+
+  /** Insert at the caret, moving it after the inserted text. */
+  insertText(text: string): void {
+    this.editor?.insertText(text);
+  }
+
+  getSelection(): { start: number; end: number; text: string } | null {
+    const editor = this.editor;
+    if (editor === undefined) return null;
+    const selection = editor.selection;
+    if (selection.empty) return null;
+    return { start: selection.from, end: selection.to, text: editor.selectionText() };
   }
 
   private modelControlTarget(): ComposerModelControlTarget | undefined {
@@ -488,79 +485,30 @@ export class PromptEditor extends LitElement {
 
   private createEditor() {
     if (!this.editorHost || this.editor !== undefined) return;
-    this.editor = new EditorView({
-      parent: this.editorHost,
-      state: EditorState.create({
-        doc: this.draft,
-        extensions: [
-          history(),
-          markdown(),
-          indentOnInput(),
-          indentUnit.of("  "),
-          //syntaxHighlighting(defaultHighlightStyle, { fallback: true }),
-          EditorView.lineWrapping,
-          drawSelection(),
-          EditorView.contentAttributes.of((view) => inputAssistanceContentAttributes(view.state.sliceDoc(0, view.state.selection.main.head))),
-          EditorView.contentAttributes.of((view) => emptyDocumentContentAttributes(view.state)),
-          EditorView.domEventHandlers({
-            keyup: (event) => this.handleEditorKeyUp(event),
-            blur: () => {
-              if (this.commandCompletionActive || this.hasFileCompletions()) this.closeCompletions();
-              return this.resetEditorModifierState();
-            },
-          }),
-          this.editorLabelsCompartment.of(this.editorLabels()),
-          promptArgumentHintExtension,
-          this.editableCompartment.of(EditorView.editable.of(!this.disabled)),
-          this.readOnlyCompartment.of(EditorState.readOnly.of(this.disabled)),
-          EditorView.updateListener.of((update) => {
-            if (update.docChanged) this.updateDraft(update.state.doc.toString());
-            else if (!update.startState.selection.eq(update.state.selection) && this.hasFileCompletions()) this.closeCompletions();
-          }),
-          keymap.of([
-            { any: (view, event) => this.handleEditorKeyDown(event, view) },
-            { key: "ArrowDown", run: () => this.moveCompletion(1) },
-            { key: "ArrowUp", run: () => this.moveCompletion(-1) },
-            { key: "Tab", run: (view) => this.handleEditorTab(view) },
-            { key: "Shift-Tab", run: (view) => indentWithTab.shift?.(view) ?? false },
-            { key: "Backspace", run: (view) => deleteMarkupBackward(view) },
-            ...historyKeymap,
-            ...editorKeymapWithoutBlockCommentShortcut,
-          ]),
-        ],
-      }),
+    this.editor = new MarkdownEditor({
+      mount: this.editorHost,
+      initialText: this.draft,
+      readOnly: this.disabled,
+      label: messages.t("message"),
+      onChange: (text) => { this.updateDraft(text); },
+      onKeyDown: (event) => this.handleEditorKeyDown(event),
+      onKeyUp: (event) => this.handleEditorKeyUp(event),
     });
+    this.editor.setDomAttributes(inputAssistanceContentAttributes(this.draft));
+    this.blank = this.editor.isBlank;
   }
 
-  private editorLabels() {
-    const hint = messages.t("placeholder");
-    return EditorView.contentAttributes.of({ "aria-placeholder": hint, "data-placeholder": hint, "aria-label": messages.t("message") });
-  }
-
-  private syncEditorDoc() {
-    const editor = this.editor;
-    if (!editor) return;
-    const current = editor.state.doc.toString();
-    if (current === this.draft) return;
-    editor.dispatch({
-      changes: { from: 0, to: current.length, insert: this.draft },
-      selection: EditorSelection.cursor(this.draft.length),
-    });
-  }
-
-  private updateEditorDisabledState() {
-    this.editor?.dispatch({
-      effects: [
-        this.editableCompartment.reconfigure(EditorView.editable.of(!this.disabled)),
-        this.readOnlyCompartment.reconfigure(EditorState.readOnly.of(this.disabled)),
-      ],
-    });
+  private setEditorText(text: string) {
+    this.editor?.setText(text);
+    this.blank = this.editor?.isBlank ?? text.trim() === "";
   }
 
   private updateDraft(value: string) {
     this.draft = value;
     const key = draftStorageKey(this.machineId, this.sessionId);
     if (key !== undefined) saveDraft(key, this.draft);
+    this.blank = this.editor?.isBlank ?? value.trim() === "";
+    this.editor?.setDomAttributes(inputAssistanceContentAttributes(value));
     const nextInputMode = inputModeForDraft(this.draft);
     if (!inputModesEqual(nextInputMode, this.currentInputMode)) this.currentInputMode = nextInputMode;
     void this.refreshCompletions();
@@ -694,7 +642,12 @@ export class PromptEditor extends LitElement {
   }
 
   private currentTrigger(): PromptCompletionTrigger | undefined {
-    return detectPromptCompletionTrigger(this.draft, this.editor?.state.selection.main.head ?? this.draft.length);
+    const block = this.editor?.blockBeforeSelection();
+    if (block === undefined) return undefined;
+    const trigger = detectPromptCompletionTrigger(block.text, block.text.length);
+    if (trigger === undefined) return undefined;
+    // Trigger offsets are block-relative; shift them into document positions.
+    return { ...trigger, from: block.start + trigger.from, to: block.start + trigger.to };
   }
 
   private moveCompletion(delta: number): boolean {
@@ -715,7 +668,7 @@ export class PromptEditor extends LitElement {
 
   /** The capture-phase app dispatcher must leave composer-owned keys to CodeMirror. */
   ownsKeyboardEvent(event: KeyboardEvent): boolean {
-    if (this.editor === undefined || !event.composedPath().includes(this.editor.contentDOM)) return false;
+    if (this.editor === undefined || !event.composedPath().includes(this.editor.dom)) return false;
     // Keep Enter/newline handling and IME composition inside the editor, too.
     return event.isComposing || this.editor.composing
       || isPlainEscape(event)
@@ -730,12 +683,12 @@ export class PromptEditor extends LitElement {
     return matchesComposerSend({ key: event.key, ctrlKey: event.ctrlKey, metaKey: event.metaKey, altKey: event.altKey, shiftKey, isComposing: event.isComposing, target: event.target }, composerSendShortcut(this.shortcuts, this.mobilePromptEnterMedia));
   }
 
-  private handleEditorKeyDown(event: KeyboardEvent, view: EditorView): boolean {
+  private handleEditorKeyDown(event: KeyboardEvent): boolean {
     if (event.key === "Shift") {
       this.explicitShiftKeyActive = true;
       return false;
     }
-    if (event.defaultPrevented || event.isComposing || view.composing) return false;
+    if (event.defaultPrevented || event.isComposing || this.editor?.composing === true) return false;
     if (isPlainEscape(event)) {
       if (this.closeCompletions() || event.repeat) return true;
       if (this.onFocusSessions === undefined) return false;
@@ -755,9 +708,15 @@ export class PromptEditor extends LitElement {
       this.send(this.defaultSendBehavior());
       return true;
     }
-    if (event.key === "Enter" && !event.ctrlKey && !event.metaKey && !event.altKey) {
-      return insertNewlineContinueMarkup(view) || insertNewlineAndIndent(view);
-    }
+    return this.handleEditorNavigationKey(event);
+  }
+
+  /** Completion keys the editor does not own: arrows, Escape, Tab. */
+  private handleEditorNavigationKey(event: KeyboardEvent): boolean {
+    if (event.key === "ArrowDown") return this.moveCompletion(1);
+    if (event.key === "ArrowUp") return this.moveCompletion(-1);
+    if (event.key === "Escape") return this.closeCompletions();
+    if (event.key === "Tab") return this.handleEditorTab();
     return false;
   }
 
@@ -771,7 +730,7 @@ export class PromptEditor extends LitElement {
     return false;
   }
 
-  private handleEditorTab(view: EditorView): boolean {
+  private handleEditorTab(): boolean {
     if (this.completions.length) {
       const completion = this.completions[this.selectedIndex];
       if (completion !== undefined) this.pick(completion);
@@ -782,7 +741,7 @@ export class PromptEditor extends LitElement {
       if (this.fileCompletionRequest === undefined) void this.refreshCompletions(true);
       return true;
     }
-    return indentWithTab.run?.(view) ?? false;
+    return false;
   }
 
   private pick(item: CompletionItem) {
@@ -791,14 +750,10 @@ export class PromptEditor extends LitElement {
     const suffix = item.kind === "file" && (item.insertText.endsWith("/") || item.cursorOffset !== undefined) ? "" : " ";
     const cursor = item.replaceFrom + (item.cursorOffset ?? item.insertText.length) + suffix.length;
     const replaceTo = item.insertText.endsWith("\"") && this.draft.slice(item.replaceTo).startsWith("\"") ? item.replaceTo + 1 : item.replaceTo;
-    // Dispatch can synchronously show cached suggestions for a picked directory.
+    // Clearing first: the replacement can synchronously show cached suggestions
+    // for a picked directory, which a later reset would wipe.
     this.completions = [];
-    editor.dispatch({
-      changes: { from: item.replaceFrom, to: replaceTo, insert: `${item.insertText}${suffix}` },
-      selection: EditorSelection.cursor(cursor),
-      scrollIntoView: true,
-      ...(item.argumentHint === undefined || item.argumentHint === "" ? {} : { effects: setPromptArgumentHint.of({ pos: cursor, text: item.argumentHint }) }),
-    });
+    editor.replaceRange(item.replaceFrom, replaceTo, `${item.insertText}${suffix}`, cursor);
   }
 
   private defaultSendBehavior(): "steer" | "followUp" | undefined {
@@ -867,9 +822,10 @@ export class PromptEditor extends LitElement {
     this.closeCompletions();
     this.attachments = [];
     this.attachmentError = undefined;
-    // `draft` is not reactive, so the cleared text will not flow to CodeMirror
-    // via `updated()`; push it to the editor document explicitly.
-    this.syncEditorDoc();
+    // `draft` is not reactive, so the cleared text will not flow to the editor
+    // via `updated()`; push it in explicitly.
+    this.setEditorText("");
+    this.blank = true;
   }
 
   static override styles = promptEditorStyles;

@@ -181,9 +181,7 @@ declare global {
 window.overlayFixture = {
   notificationActions,
   complete: async () => {
-    const view = editor.view;
-    if (view === undefined) throw new Error("Editor is not mounted");
-    view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: "/" }, selection: { anchor: 1 } });
+    editor.replaceText("/");
     // Completion loading and rendering are asynchronous even with a fake API.
     await Promise.resolve();
     await Promise.resolve();

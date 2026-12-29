@@ -8,6 +8,7 @@ import { installPopoverFake } from "./anchoredPopup.testSupport";
 import { deepActiveElement } from "./modalLayerRegistry";
 installPopoverFake();
 import type { AutocompleteMenu } from "./AutocompleteMenu";
+import { pressKey, promptDocumentText, promptEditorView, setPromptDocument, settleComposer } from "./promptEditor.testSupport";
 
 
 afterEach(() => {
@@ -29,7 +30,8 @@ describe("PromptEditor focus readiness", () => {
     editor.focusInput();
     await editor.updateComplete;
 
-    expect(deepActiveElement(document)).toBe(editor.view?.contentDOM);
+    await settleComposer();
+    expect(deepActiveElement(document)).toBe(editor.view?.dom);
   });
 });
 
@@ -46,26 +48,30 @@ describe("PromptEditor completion reset lifecycle", () => {
     editor.sessionId = "session-a";
     editor.cwd = "/repo";
     document.body.append(editor);
-    expect(await editor.updateComplete).toBe(true);
+    const view = await promptEditorView(editor);
     editor.replaceText("Hello");
-    expect(await editor.updateComplete).toBe(true);
-    expect(editor.view?.state.doc.toString()).toBe("Hello");
+    await settleComposer();
+    await editor.updateComplete;
+    expect(promptDocumentText(editor)).toBe("Hello");
 
     if (change === "session") editor.sessionId = "session-b";
     else editor.machineId = "remote-b";
-    const firstComplete = await editor.updateComplete;
+    await editor.updateComplete;
+    await settleComposer();
 
-    expect(editor.view?.state.doc.toString()).toBe("");
-    expect(editor.view?.state.selection.main.head).toBe(0);
-    expect(firstComplete).toBe(true);
+    expect(promptDocumentText(editor)).toBe("");
+    // ProseMirror keeps a document of at least one block, so "empty" is a lone
+    // paragraph with the caret at its start.
+    expect(view.state.selection.from).toBe(1);
     expect(editor.isUpdatePending).toBe(false);
     expect(completionMenu(editor).items).toEqual([]);
 
     // The original machine/session draft survives switching away and back.
     if (change === "session") editor.sessionId = "session-a";
     else editor.machineId = "local";
-    expect(await editor.updateComplete).toBe(true);
-    expect(editor.view?.state.doc.toString()).toBe("Hello");
+    await editor.updateComplete;
+    await settleComposer();
+    expect(promptDocumentText(editor)).toBe("Hello");
     expect(editor.isUpdatePending).toBe(false);
   });
 
@@ -78,25 +84,23 @@ describe("PromptEditor completion reset lifecycle", () => {
     editor.sessionId = "session-a";
     editor.cwd = "/repo";
     document.body.append(editor);
-    expect(await editor.updateComplete).toBe(true);
+    await promptEditorView(editor);
     editDocument(editor, "/tr");
     await vi.waitFor(() => {
       expect(completionMenu(editor).shadowRoot?.querySelectorAll("button")).toHaveLength(2);
     });
-    const view = editor.view;
-    if (view === undefined) throw new Error("Expected a mounted CodeMirror editor");
-    view.contentDOM.dispatchEvent(new KeyboardEvent("keydown", { key: "ArrowDown", bubbles: true, composed: true, cancelable: true }));
-    expect(await editor.updateComplete).toBe(true);
+    pressKey(editor, "ArrowDown");
+    await editor.updateComplete;
     expect(completionMenu(editor).selectedIndex).toBe(1);
 
     editDocument(editor, "Hello");
-    expect(await editor.updateComplete).toBe(true);
+    await editor.updateComplete;
     expect(editor.isUpdatePending).toBe(false);
     expect(completionMenu(editor).items).toEqual([]);
     expect(completionMenu(editor).selectedIndex).toBe(0);
     await completionMenu(editor).updateComplete;
     expect(completionMenu(editor).shadowRoot?.querySelector("button")).toBeNull();
-    expect(view.state.doc.toString()).toBe("Hello");
+    expect(promptDocumentText(editor)).toBe("Hello");
   });
 
   it("starts the command request immediately, shares it while in flight, and then filters locally", async () => {
@@ -107,7 +111,7 @@ describe("PromptEditor completion reset lifecycle", () => {
     editor.sessionId = "session-a";
     editor.cwd = "/repo";
     document.body.append(editor);
-    await editor.updateComplete;
+    await promptEditorView(editor);
     editDocument(editor, "/");
     expect(commands).toHaveBeenCalledOnce();
     editDocument(editor, "/t");
@@ -122,7 +126,7 @@ describe("PromptEditor completion reset lifecycle", () => {
     editDocument(editor, "/tri");
     await editor.updateComplete;
     expect(completionMenu(editor).items).toEqual([
-      { kind: "command", replaceFrom: 0, replaceTo: 4, insertText: "/trim", detail: "prompt" },
+      { kind: "command", replaceFrom: 1, replaceTo: 5, insertText: "/trim", detail: "prompt" },
     ]);
     expect(commands).toHaveBeenCalledOnce();
   });
@@ -137,7 +141,7 @@ describe("PromptEditor completion reset lifecycle", () => {
     editor.sessionId = "session-a";
     editor.cwd = "/repo";
     document.body.append(editor);
-    await editor.updateComplete;
+    await promptEditorView(editor);
     editDocument(editor, "/tr");
     await vi.waitFor(() => {
       expect(completionMenu(editor).items.map((item) => item.insertText)).toEqual(["/tree"]);
@@ -169,35 +173,35 @@ describe("PromptEditor completion reset lifecycle", () => {
     editor.sessionId = "session-a";
     editor.cwd = "/repo";
     document.body.append(editor);
-    expect(await editor.updateComplete).toBe(true);
+    await promptEditorView(editor);
     editDocument(editor, "/tr");
     expect(commands.mock.calls).toEqual([[{ id: "session-a", cwd: "/repo" }, "local"]]);
 
     if (change === "document") editDocument(editor, "Hello");
     else if (change === "session") editor.sessionId = "session-b";
     else editor.machineId = "remote-b";
-    const firstComplete = await editor.updateComplete;
-    expect(editor.view?.state.doc.toString()).toBe(change === "document" ? "Hello" : "");
-    expect(firstComplete).toBe(true);
+    await editor.updateComplete;
+    await settleComposer();
+    expect(promptDocumentText(editor)).toBe(change === "document" ? "Hello" : "");
     expect(editor.isUpdatePending).toBe(false);
     expect(completionMenu(editor).items).toEqual([]);
 
     resolveCommands([{ name: "tree", source: "builtin" }]);
     await pending;
     await Promise.resolve();
-    expect(await editor.updateComplete).toBe(true);
+    await editor.updateComplete;
     await completionMenu(editor).updateComplete;
     expect(completionMenu(editor).items).toEqual([]);
     expect(completionMenu(editor).shadowRoot?.querySelector("button")).toBeNull();
-    expect(editor.view?.state.doc.toString()).toBe(change === "document" ? "Hello" : "");
+    expect(promptDocumentText(editor)).toBe(change === "document" ? "Hello" : "");
     expect(editor.isUpdatePending).toBe(false);
   });
 });
 
 function editDocument(editor: PromptEditorElement, text: string): void {
   const view = editor.view;
-  if (view === undefined) throw new Error("Expected a mounted CodeMirror editor");
-  view.dispatch({ changes: { from: 0, to: view.state.doc.length, insert: text }, selection: { anchor: text.length } });
+  if (view === undefined) throw new Error("Expected a mounted editor");
+  setPromptDocument(editor, text);
 }
 
 function completionMenu(editor: PromptEditorElement): AutocompleteMenu {
