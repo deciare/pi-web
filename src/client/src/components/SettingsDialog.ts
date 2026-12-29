@@ -29,6 +29,7 @@ import { configureThemePolicy, DEFAULT_THEME_PREFERENCE, type ThemePreference } 
 import "./settings/SettingsSessiondPanel";
 import "./settings/SettingsPackagesPanel";
 import "./settings/SettingsShortcutsPanel";
+import "./settings/SettingsNotificationsPanel";
 import { piPackagesResponseAfterMutation, type PiPackageOperationState, type PiPackageTargetContext, type PiPackageUpdateCheck } from "./settings/piPackageSettings";
 import { loadGatewaySettingsData, loadPiPackagesData } from "./settings/settingsDataLoading";
 import { mergeSelectedMachineAccessConfig } from "./settings/settingsMachineAccessConfig";
@@ -43,7 +44,7 @@ import { settingsFeedbackTargetLabel, settingsFeedbackLifecycleUnavailable, sett
 export const settingsDialogMessages = localization.registerMessages("core.settingsDialog", source);
 type DisplayText = string | (() => string);
 const displayText = (value: DisplayText): string => typeof value === "function" ? value() : value;
-const sections: readonly SettingsSection[] = ["general", "language", "chat", "shortcuts", "files", "sessiond", "packages", "network", "mcp"];
+const sections: readonly SettingsSection[] = ["general", "language", "chat", "notifications", "shortcuts", "files", "sessiond", "packages", "network", "mcp"];
 
 function usesMachinePicker(section: SettingsSection): boolean {
   return section === "files" || section === "sessiond" || section === "packages";
@@ -353,6 +354,9 @@ export class SettingsDialog extends LitElement {
   private renderActiveSection(): TemplateResult {
     if (this.section === "language") {
       return html`<settings-localization-panel .configResponse=${this.configResponse}></settings-localization-panel>`;
+    }
+    if (this.section === "notifications") {
+      return html`<settings-notifications-panel></settings-notifications-panel>`;
     }
     if (this.section === "mcp") {
       const machineId = this.mcpContext?.machineId;

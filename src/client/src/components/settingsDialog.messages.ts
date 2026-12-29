@@ -8,6 +8,7 @@ export default {
   general: message("Appearance", "Appearance settings section"),
   language: message("Language and region", "Language and region settings section"),
   chat: message("Chat", "Chat settings section"),
+  notifications: message("Notifications", "Notifications settings section"),
   files: message("Files and folders", "Filesystem settings section"),
   network: message("Network", "UI server network settings section"),
   sessiond: message("Agent permissions", "Agent permissions settings section"),

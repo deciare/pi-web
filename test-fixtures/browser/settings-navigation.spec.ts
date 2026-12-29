@@ -5,6 +5,7 @@ const labels: Record<SettingsSection, string> = {
   general: "Appearance",
   language: "Language and region",
   chat: "Chat",
+  notifications: "Notifications",
   shortcuts: "Keyboard shortcuts",
   files: "Files and folders",
   sessiond: "Agent permissions",

@@ -38,6 +38,7 @@ describe("settings route helpers", () => {
     expect(parseSettingsSection("appearance")).toBe("general");
     expect(parseSettingsSection("language")).toBe("language");
     expect(parseSettingsSection("chat")).toBe("chat");
+    expect(parseSettingsSection("notifications")).toBe("notifications");
     expect(parseSettingsSection("files")).toBe("files");
     expect(parseSettingsSection("network")).toBe("network");
     expect(parseSettingsSection("sessiond")).toBe("sessiond");

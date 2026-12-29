@@ -12,6 +12,7 @@ import type { ServerNotice, SessionNotificationInboxSnapshot } from "../../../sh
 import { PiWebApp } from "./PiWebApp";
 import { NotificationArea } from "./NotificationArea";
 import { localization } from "../localization/browser";
+import { defaultNotificationPreferences, writeNotificationPreferences } from "../notificationPreferences";
 
 const session: SessionInfo = { id: "session", cwd: "/repo", path: "/repo/session.jsonl", name: "Selected session", created: "now", modified: "now", messageCount: 0, firstMessage: "" };
 const snapshot: SessionNotificationInboxSnapshot = {
@@ -224,4 +225,34 @@ it("does not clear a newer inbox or a replaced legacy error from a captured grou
   expect(state(app).error).toBe("new");
   expect(clear).not.toHaveBeenCalled();
   expect(state(app).browserErrors[browserErrorScopeKey({ kind: "global" })]).toBeUndefined();
+});
+
+it("raises a browser notification for a background unread and offers a permission item when undecided", async () => {
+  const created: { title: string; options?: NotificationOptions | undefined }[] = [];
+  class FakeNotification {
+    static permission: NotificationPermission = "default";
+    static requestPermission = vi.fn(async (): Promise<NotificationPermission> => "granted");
+    onclick: (() => void) | null = null;
+    close = vi.fn();
+    constructor(title: string, options?: NotificationOptions) { created.push({ title, options }); }
+  }
+  vi.stubGlobal("Notification", FakeNotification);
+  const preferences = defaultNotificationPreferences();
+  preferences.events["background-unread"].popup = true;
+  writeNotificationPreferences(preferences);
+  const app = createApp();
+  patch(app, { sessions: [session], selectedSession: session });
+  const area = await areaFor(app, host());
+  const prompt = items(area).find((item) => item.actionLabel === "Allow");
+  expect(prompt?.message).toContain("Allow browser notifications");
+
+  FakeNotification.permission = "granted";
+  const background: SessionInfo = { ...session, id: "background", name: "Background session" };
+  patch(app, { sessions: [session, background] });
+  invoke(app, "handleRealtimeEvent", "local", {
+    type: "sessions.unread", catalogId: "catalog", catalogRevision: 1, sessionId: background.id, cwd: background.cwd,
+    unread: { sessionId: background.id, cwd: background.cwd, completionOrder: 1, completedAt: "2026-12-26T00:00:00Z" },
+  });
+  expect(created).toHaveLength(1);
+  expect(created[0]?.title).toBe("Background session");
 });

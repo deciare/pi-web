@@ -12,6 +12,8 @@ export interface NotificationItem {
   pending?: boolean;
   dismiss?: () => void | Promise<void>;
   retry?: () => void | Promise<void>;
+  /** Optional label for the retry action; defaults to the shared Retry text. */
+  actionLabel?: string;
 }
 
 /** Each source retains its own persistence, recovery, and dismissal semantics. */
